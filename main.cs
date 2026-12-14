@@ -3803,6 +3803,27 @@ while ($true) {
                 remoteUrl = ValidateReleaseUrl(obj["html_url"]?.ToString() ?? GitHubDevBranchUrl);
                 string installedSha = !string.IsNullOrEmpty(BuiltDevSha) ? BuiltDevSha : GetGlobalStringRaw(VarInstalledDevSha);
                 installedSha = (installedSha ?? "").Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(installedSha))
+                {
+                    try
+                    {
+                        string updDir = GetUpdatesDirectory();
+                        if (Directory.Exists(updDir))
+                        {
+                            string latestDir = null;
+                            DateTime latestWt = DateTime.MinValue;
+                            string[] dirs = Directory.GetDirectories(updDir, "dev-*");
+                            for (int di = 0; di < dirs.Length; di++)
+                            {
+                                DateTime wt = Directory.GetLastWriteTimeUtc(dirs[di]);
+                                if (wt > latestWt) { latestWt = wt; latestDir = Path.GetFileName(dirs[di]); }
+                            }
+                            if (!string.IsNullOrEmpty(latestDir) && latestDir.Length > 4)
+                                installedSha = latestDir.Substring(4).Trim().ToLowerInvariant();
+                        }
+                    }
+                    catch { }
+                }
                 if (installedSha.StartsWith("dev-", StringComparison.Ordinal)) installedSha = installedSha.Substring(4).Trim();
                 if (installedSha.Length > 7) installedSha = installedSha.Substring(0, 7);
                 updateAvailable = string.IsNullOrEmpty(installedSha) || !string.Equals(installedSha, shortSha, StringComparison.OrdinalIgnoreCase);
@@ -5313,8 +5334,11 @@ while ($true) {
             bool isDevChan = rbChanDev.IsChecked == true;
             string chan = isDevChan ? "dev" : "stable";
             string installedSha = !string.IsNullOrEmpty(BuiltDevSha) ? BuiltDevSha : GetGlobalStringRaw(VarInstalledDevSha);
+            installedSha = (installedSha ?? "").Trim().ToLowerInvariant();
+            if (installedSha.StartsWith("dev-", StringComparison.Ordinal)) installedSha = installedSha.Substring(4).Trim();
+            if (installedSha.Length > 7) installedSha = installedSha.Substring(0, 7);
             string installedLine = isDevChan
-                ? "v" + ScriptVersion + (string.IsNullOrEmpty(installedSha) ? "" : " • Commit " + installedSha) + " (DEV)"
+                ? "v" + ScriptVersion + (string.IsNullOrEmpty(installedSha) ? " • Commit unbekannt" : " • Commit " + installedSha) + " (DEV)"
                 : "v" + ScriptVersion + " (STABLE)";
             styleUpdateBanner("unknown", installedLine, "Remote-Version: wird geprüft...", "Abgleich mit GitHub läuft...");
 
