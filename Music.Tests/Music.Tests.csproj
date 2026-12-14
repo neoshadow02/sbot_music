@@ -19,7 +19,8 @@
     <PropertyGroup>
       <TestableMainCsPath>$(IntermediateOutputPath)TestableMain.g.cs</TestableMainCsPath>
     </PropertyGroup>
-    <Exec Command="powershell -NoProfile -Command &quot;$s = [IO.File]::ReadAllText('..\main.cs', [Text.Encoding]::UTF8); $s = [regex]::Replace($s, 'public class CPHInline', 'public class CPHInline : MockCPHBase', 1); [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName('$(TestableMainCsPath)')) | Out-Null; [IO.File]::WriteAllText('$(TestableMainCsPath)', $s, (New-Object Text.UTF8Encoding($false)))&quot;" />
+    <Exec Condition="'$(OS)' == 'Windows_NT'" Command="powershell -NoProfile -Command &quot;$s = [IO.File]::ReadAllText('..\main.cs', [Text.Encoding]::UTF8); $s = [regex]::Replace($s, 'public class CPHInline', 'public class CPHInline : MockCPHBase', 1); [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName('$(TestableMainCsPath)')) | Out-Null; [IO.File]::WriteAllText('$(TestableMainCsPath)', $s, (New-Object Text.UTF8Encoding($false)))&quot;" />
+    <Exec Condition="'$(OS)' != 'Windows_NT'" Command="pwsh -NoProfile -Command &quot;\$s = [IO.File]::ReadAllText('../main.cs', [Text.Encoding]::UTF8); \$s = [regex]::Replace(\$s, 'public class CPHInline', 'public class CPHInline : MockCPHBase', 1); [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName('$(TestableMainCsPath)')) | Out-Null; [IO.File]::WriteAllText('$(TestableMainCsPath)', \$s, (New-Object Text.UTF8Encoding(\$false)))&quot;" />
     <ItemGroup>
       <Compile Include="$(TestableMainCsPath)" />
     </ItemGroup>
