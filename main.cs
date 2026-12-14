@@ -79,8 +79,8 @@ public class CPHInline
     private const int MaxSettingsBackups = 10;
     private const int UpdateCheckIntervalHours = 24;
     private const int ManualUpdateCooldownSeconds = 15;
-    private const int UpdateCheckTimeoutMs = 3000;
-    private const int UpdateDownloadTimeoutMs = 10000;
+    private const int UpdateCheckTimeoutMs = 8000;
+    private const int UpdateDownloadTimeoutMs = 15000;
     private const int ProviderHttpTimeoutMs = 8000;
     private const int MaxChatMessageLength = 490;
     private const int MaxReleaseJsonBytes = 512 * 1024;
@@ -3644,8 +3644,27 @@ while ($true) {
     {
         string fileTok = ReadSecretFile(GitHubTokenFileName);
         if (!string.IsNullOrEmpty(fileTok)) return fileTok;
-        try { return StripControlChars(Environment.GetEnvironmentVariable(GitHubTokenEnvVar) ?? "").Trim(); }
-        catch { return ""; }
+        try
+        {
+            string envTok = StripControlChars(Environment.GetEnvironmentVariable(GitHubTokenEnvVar) ?? "").Trim();
+            if (!string.IsNullOrEmpty(envTok)) return envTok;
+            string pcTokenPath = Path.Combine(GetStreamerBotBaseDirectory(), PluginsRootFolderName, "sbot_plugin_center", PluginDataFolderName, GitHubTokenFileName);
+            if (File.Exists(pcTokenPath))
+            {
+                string raw = StripControlChars(File.ReadAllText(pcTokenPath, Encoding.UTF8)).Trim();
+                if (raw.StartsWith(DpapiSecretPrefix, StringComparison.Ordinal))
+                {
+                    if (TryUnprotectSecretDpapi(raw, out string dec) && !string.IsNullOrWhiteSpace(dec))
+                        return StripControlChars(dec).Trim();
+                }
+                else if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    return raw;
+                }
+            }
+        }
+        catch { }
+        return "";
     }
 
     protected virtual string HttpGetBounded(string url, string allowedHost, string acceptHeader, int timeoutMs, int maxBytes)
@@ -3922,7 +3941,11 @@ while ($true) {
             downloadedContent = sbContent;
 
             if (channel == "dev")
-                SetVar(VarLastDownloadedDevSha, remoteRef.Substring(0, 7));
+            {
+                string shortSha = remoteRef.Substring(0, 7).ToLowerInvariant();
+                SetVar(VarInstalledDevSha, shortSha);
+                SetVar(VarLastDownloadedDevSha, shortSha);
+            }
 
             bool copiedOk = false;
             try
