@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "repo": "sbot_music",
+  "owner": "neoshadow02",
+  "name": "Music Controller",
+  "icon": "🎵",
+  "category": "Music & Audio",
+  "description": "Musik-Erkennung, Song-Request-Warteschlange & Player-Steuerung für Spotify (Connect API), Tidal (OpenAPI), YouTube Music (Data API v3), Amazon Music & Windows SMTC inkl. RBAC-Rechten, Twitch Rewards und WPF Settings-GUI.",
+  "author": "neoshadow02",
+  "license": "MIT",
+  "version": "1.0.0-dev",
+  "visibility": "public",
+  "minStreamerBotVersion": "1.0.7",
+  "requires": {
+    "plugins": [],
+    "obs": false,
+    "ttsEngine": false,
+    "os": "windows"
+  },
+  "channels": {
+    "stable": "main",
+    "dev": "dev"
+  },
+  "packages": {
+    "import": "import.sb",
+    "update": "update.sb",
+    "sums": "SHA256SUMS"
+  },
+  "openGuiAction": "[Music Controller] - Settings GUI - Open GUI",
+  "vars": {
+    "scriptVersion": "sbot_music_script_version",
+    "updateChannel": "sbot_music_update_channel",
+    "installedDevSha": "sbot_music_installed_dev_sha",
+    "language": "sbot_music_language"
+  },
+  "hasOverlay": false,
+  "tags": [
+    "music",
+    "spotify",
+    "tidal",
+    "youtube-music",
+    "amazon-music",
+    "smtc",
+    "song-request",
+    "queue"
+  ],
+  "streamerBotVersionRange": ">=1.0.7 <2.0.0"
+}

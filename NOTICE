@@ -1,0 +1,5 @@
+sbot_music — Streamer.bot Music Controller
+Copyright (c) 2026 neoshadow02
+
+Uses Streamer.bot CPH API and Newtonsoft.Json (MIT License).
+Optional integrations with Spotify Web API, Tidal OpenAPI v2, YouTube Data API v3, and Windows SMTC.

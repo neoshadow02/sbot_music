@@ -1,0 +1,184 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+public class MockBroadcasterInfo
+{
+    public string UserId { get; set; }
+    public string UserLogin { get; set; }
+    public string UserName { get; set; }
+}
+
+public class MockCPH
+{
+    public Dictionary<string, object> Args = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, object> Globals = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+    public List<string> SentMessages = new List<string>();
+    public List<string> Broadcasts = new List<string>();
+    public List<string> RefundedRedemptions = new List<string>();
+
+    public bool TryGetArg<T>(string name, out T value)
+    {
+        if (Args.TryGetValue(name, out object obj) && obj is T typed)
+        {
+            value = typed;
+            return true;
+        }
+        value = default(T);
+        return false;
+    }
+
+    public T GetGlobalVar<T>(string name, bool persisted = true)
+    {
+        if (Globals.TryGetValue(name, out object obj))
+        {
+            if (obj is T typed) return typed;
+            try { return (T)Convert.ChangeType(obj, typeof(T)); } catch { }
+        }
+        return default(T);
+    }
+
+    public void SetGlobalVar(string name, object value, bool persisted = true) { Globals[name] = value; }
+    public void UnsetGlobalVar(string name, bool persisted = true) { Globals.Remove(name); }
+    public void SendMessage(string msg, bool bot = true) { SentMessages.Add(msg); }
+    public void WebsocketBroadcastJson(string json) { Broadcasts.Add(json); }
+    public void LogInfo(string msg) { }
+    public void LogWarn(string msg) { }
+    public void LogError(string msg) { }
+    public MockBroadcasterInfo TwitchGetBroadcaster() { return null; }
+    public bool TwitchRedemptionCancel(string rewardId, string redemptionId)
+    {
+        RefundedRedemptions.Add(rewardId + ":" + redemptionId);
+        return true;
+    }
+}
+
+public class MockCPHBase
+{
+    public MockCPH CPH = new MockCPH();
+}
+
+public class TestableMusicBot : CPHInline
+{
+    private readonly string _tempDir;
+    public TestableMusicBot(string tempDir) { _tempDir = tempDir; }
+    protected override string GetStreamerBotBaseDirectory() { return _tempDir; }
+}
+
+public static class Program
+{
+    private static int _passed = 0;
+    private static int _failed = 0;
+
+    private static void Assert(bool cond, string name)
+    {
+        if (cond) { _passed++; Console.WriteLine("[PASS] " + name); }
+        else { _failed++; Console.WriteLine("[FAIL] " + name); }
+    }
+
+    public static int Main()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sbot_music_tests_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            // 1. URL Parser Tests (all 4 providers + search)
+            var sp = CPHInline.ParseMusicInput("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=12345");
+            Assert(sp.Provider == "spotify" && sp.TrackId == "4cOdK2wGLETKBW3PvgPWqT", "Parse Spotify URL");
+
+            var ti = CPHInline.ParseMusicInput("https://listen.tidal.com/track/123456789");
+            Assert(ti.Provider == "tidal" && ti.TrackId == "123456789", "Parse Tidal URL");
+
+            var yt = CPHInline.ParseMusicInput("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RD123");
+            Assert(yt.Provider == "youtube" && yt.TrackId == "dQw4w9WgXcQ", "Parse YouTube Music URL");
+
+            var am = CPHInline.ParseMusicInput("https://music.amazon.de/albums/B08XYZ123?trackAsin=B08TRK999");
+            Assert(am.Provider == "amazon" && am.TrackId == "B08TRK999", "Parse Amazon Music URL");
+
+            var srch = CPHInline.ParseMusicInput("Zelda Breath of the Wild Main Theme");
+            Assert(srch.Provider == "search" && srch.Query == "Zelda Breath of the Wild Main Theme", "Parse Plain Search Query");
+
+            // 2. ISO-8601 Duration Parser
+            Assert(CPHInline.ParseIso8601DurationMs("PT3M45S") == 225000, "ISO-8601 Duration PT3M45S == 225000ms");
+            Assert(CPHInline.FormatDurationMs(225000) == "3:45", "FormatDurationMs 225000 == 3:45");
+
+            // 3. Queue Rules (Limits, Duplicates, Blacklist, Explicit, Wrongsong, Vote-Skip)
+            var bot = new TestableMusicBot(tempDir);
+            bot.Execute();
+            var cfg = new CPHInline.PluginSettings
+            {
+                MaxQueueSize = 2,
+                MaxRequestsPerUser = 1,
+                MaxTrackDurationSec = 300,
+                PreventDuplicates = true,
+                BlockExplicitTracks = true,
+                BlacklistWordsCsv = "rickroll",
+                UserCooldownSec = 0,
+                GlobalCooldownSec = 0
+            };
+
+            var t1 = new CPHInline.MusicTrack { TrackId = "t1", Provider = "spotify", Title = "Hyrule Field", Artist = "Koji Kondo", DurationMs = 180000 };
+            Assert(bot.TryEnqueueTrack(t1, "Link", "u1", cfg, out var e1, out int pos1, out string err1) && pos1 == 1, "Enqueue valid track #1");
+
+            // Duplicate check
+            Assert(!bot.TryEnqueueTrack(t1, "Zelda", "u2", cfg, out _, out _, out string errDup) && errDup == "MsgTrackDuplicate", "Reject duplicate track");
+
+            // User limit check
+            var t2 = new CPHInline.MusicTrack { TrackId = "t2", Provider = "spotify", Title = "Lost Woods", Artist = "Koji Kondo", DurationMs = 150000 };
+            Assert(!bot.TryEnqueueTrack(t2, "Link", "u1", cfg, out _, out _, out string errLim) && errLim == "MsgUserLimitReached", "Reject exceeding per-user limit");
+
+            // Explicit & Blacklist & TooLong checks
+            var tExp = new CPHInline.MusicTrack { TrackId = "t3", Provider = "spotify", Title = "Explicit Song", Artist = "Band", DurationMs = 120000, IsExplicit = true };
+            Assert(!bot.TryEnqueueTrack(tExp, "Zelda", "u2", cfg, out _, out _, out string errExp) && errExp == "MsgTrackExplicitBlocked", "Reject explicit track");
+
+            var tBl = new CPHInline.MusicTrack { TrackId = "t4", Provider = "youtube", Title = "Ultimate Rickroll", Artist = "Rick", DurationMs = 120000 };
+            Assert(!bot.TryEnqueueTrack(tBl, "Zelda", "u2", cfg, out _, out _, out string errBl) && errBl == "MsgTrackBlacklisted", "Reject blacklisted track");
+
+            var tLong = new CPHInline.MusicTrack { TrackId = "t5", Provider = "youtube", Title = "10 Hour Loop", Artist = "Loop", DurationMs = 400000 };
+            Assert(!bot.TryEnqueueTrack(tLong, "Zelda", "u2", cfg, out _, out _, out string errLong) && errLong == "MsgTrackTooLong", "Reject too-long track");
+
+            // Enqueue #2 & check queue full
+            Assert(bot.TryEnqueueTrack(t2, "Zelda", "u2", cfg, out _, out int pos2, out _) && pos2 == 2, "Enqueue valid track #2");
+            var t3 = new CPHInline.MusicTrack { TrackId = "t6", Provider = "tidal", Title = "Gerudo Valley", Artist = "Koji Kondo", DurationMs = 160000 };
+            Assert(!bot.TryEnqueueTrack(t3, "Ganondorf", "u3", cfg, out _, out _, out string errFull) && errFull == "MsgQueueFull", "Reject when queue full");
+
+            // Wrongsong
+            Assert(bot.RemoveUserLastRequest("Zelda", "u2", out var removed) && removed.Track.TrackId == "t2", "RemoveUserLastRequest (!wrongsong)");
+
+            // Vote-Skip
+            int v1 = bot.RegisterVoteSkip("u1", "fp1", 2, out bool alr1, out bool reach1);
+            Assert(v1 == 1 && !alr1 && !reach1, "Vote-Skip 1/2");
+            int v1dup = bot.RegisterVoteSkip("u1", "fp1", 2, out bool alr2, out bool reach2);
+            Assert(v1dup == 1 && alr2 && !reach2, "Vote-Skip prevents double vote");
+            int v2 = bot.RegisterVoteSkip("u2", "fp1", 2, out bool alr3, out bool reach3);
+            Assert(v2 == 2 && !alr3 && reach3, "Vote-Skip 2/2 reaches threshold");
+
+            // 4. RBAC Permission Matrix
+            bot.CPH.Args["commandSource"] = "twitch";
+            bot.CPH.Args["userId"] = "100";
+            bot.CPH.Args["user"] = "Viewer";
+            bot.CPH.Args["isSubscribed"] = "true";
+            Assert(bot.HasRequiredPermission("subscriber", out _, out _, out _), "RBAC Subscriber allowed for subscriber");
+            Assert(!bot.HasRequiredPermission("moderator", out _, out _, out _), "RBAC Subscriber denied for moderator");
+            bot.CPH.Args["isModerator"] = "true";
+            Assert(bot.HasRequiredPermission("moderator", out _, out _, out _), "RBAC Moderator allowed for moderator");
+            Assert(!bot.HasRequiredPermission("broadcaster", out _, out _, out _), "RBAC Moderator denied for broadcaster");
+
+            // 5. Reward Auto-Refund when Queue Disabled
+            bot.ClearQueueInternal();
+            bot.CPH.Args["rewardId"] = "rew-1";
+            bot.CPH.Args["redemptionId"] = "red-1";
+            bot.CPH.Args["rawInput"] = "";
+            bot.HandleSongRequest();
+            Assert(bot.CPH.RefundedRedemptions.Contains("rew-1:red-1"), "Reward auto-refunded on empty input");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+
+        Console.WriteLine("Summary: " + _passed + " passed, " + _failed + " failed.");
+        return _failed == 0 ? 0 : 1;
+    }
+}
