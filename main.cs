@@ -3802,7 +3802,10 @@ while ($true) {
                 remoteLabel = "v" + ScriptVersion + " • Commit " + shortSha + " (DEV)";
                 remoteUrl = ValidateReleaseUrl(obj["html_url"]?.ToString() ?? GitHubDevBranchUrl);
                 string installedSha = !string.IsNullOrEmpty(BuiltDevSha) ? BuiltDevSha : GetGlobalStringRaw(VarInstalledDevSha);
-                updateAvailable = string.IsNullOrEmpty(installedSha) || !sha.StartsWith(installedSha, StringComparison.OrdinalIgnoreCase);
+                installedSha = (installedSha ?? "").Trim().ToLowerInvariant();
+                if (installedSha.StartsWith("dev-", StringComparison.Ordinal)) installedSha = installedSha.Substring(4).Trim();
+                if (installedSha.Length > 7) installedSha = installedSha.Substring(0, 7);
+                updateAvailable = string.IsNullOrEmpty(installedSha) || !string.Equals(installedSha, shortSha, StringComparison.OrdinalIgnoreCase);
                 SetVar(VarLatestDevSha, shortSha);
             }
             else
@@ -3944,8 +3947,15 @@ while ($true) {
             {
                 string shortSha = remoteRef.Substring(0, 7).ToLowerInvariant();
                 SetVar(VarInstalledDevSha, shortSha);
+                SetVar(VarLatestDevSha, shortSha);
                 SetVar(VarLastDownloadedDevSha, shortSha);
             }
+            else
+            {
+                SetVar(VarInstalledDevSha, "");
+            }
+            SetVar(VarUpdateAvailable, "false");
+            SetVar(VarUpdateChannel, channel);
 
             bool copiedOk = false;
             try
