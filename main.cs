@@ -3452,6 +3452,20 @@ while ($true) {
         }
     }
 
+    private string GetCommandPayloadInput()
+    {
+        string raw = StripInvisibleChatChars(GetArgString("rawInput")).Trim();
+        string cmd = StripInvisibleChatChars(GetArgString("command")).Trim();
+        if (!string.IsNullOrEmpty(cmd) && raw.StartsWith(cmd, StringComparison.OrdinalIgnoreCase))
+        {
+            if (raw.Length == cmd.Length)
+                return "";
+            if (char.IsWhiteSpace(raw[cmd.Length]))
+                return raw.Substring(cmd.Length).Trim();
+        }
+        return raw;
+    }
+
     public bool HandleSongRequest()
     {
         try
@@ -3467,10 +3481,10 @@ while ($true) {
                 return true;
             }
 
-            string rawInput = GetArgString("rawInput").Trim();
+            string rawInput = GetCommandPayloadInput();
             LogDebug("HandleSongRequest user='" + SanitizeLogText(userName) + "' source='" + SanitizeLogText(GetArgString("commandSource")) +
                 "' cmd='" + SanitizeLogText(GetArgString("command")) + "' isReward=" + isReward +
-                " rawInput='" + SanitizeLogText(rawInput) + "'");
+                " payload='" + SanitizeLogText(rawInput) + "'");
             string lower = rawInput.ToLowerInvariant();
             if (!isReward && (lower == "on" || lower == "off" || lower == "an" || lower == "aus" || lower == "toggle"))
             {
@@ -3625,7 +3639,7 @@ while ($true) {
     {
         PluginSettings settings = LoadSettings();
         string lang = GetLanguage();
-        string raw = GetArgString("rawInput").Trim().ToLowerInvariant();
+        string raw = GetCommandPayloadInput().ToLowerInvariant();
         return HandleQueueToggleInternal(raw, settings, lang);
     }
 
