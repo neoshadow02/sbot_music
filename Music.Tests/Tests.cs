@@ -94,10 +94,42 @@ public static class Program
             Assert(yt.Provider == "youtube" && yt.TrackId == "dQw4w9WgXcQ", "Parse YouTube Music URL");
 
             var am = CPHInline.ParseMusicInput("https://music.amazon.de/albums/B08XYZ123?trackAsin=B08TRK999");
-            Assert(am.Provider == "amazon" && am.TrackId == "B08TRK999", "Parse Amazon Music URL");
+            Assert(am.Provider == "amazon" && am.TrackId == "B08TRK999" && am.OriginalUrl == "https://music.amazon.de/tracks/B08TRK999", "Parse Amazon Music URL (canonicalized)");
 
             var srch = CPHInline.ParseMusicInput("Zelda Breath of the Wild Main Theme");
             Assert(srch.Provider == "search" && srch.Query == "Zelda Breath of the Wild Main Theme", "Parse Plain Search Query");
+
+            // 1b. Security: URL Injection & Deep-Link Hardening Tests
+            var evilAmQuery = CPHInline.ParseMusicInput("https://evil.com/phishing?x=music.amazon.de/tracks/B08XYZ123");
+            Assert(evilAmQuery.Provider == "invalid", "Reject Amazon Music URL embedded in untrusted host query");
+
+            var evilAmHost = CPHInline.ParseMusicInput("https://music.amazon.evil.com/tracks/B08XYZ123");
+            Assert(evilAmHost.Provider == "invalid", "Reject spoofed Amazon Music TLD host");
+
+            var evilSpHost = CPHInline.ParseMusicInput("https://evil.com/open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT");
+            Assert(evilSpHost.Provider == "invalid", "Reject Spotify path on untrusted host");
+
+            var evilYtHost = CPHInline.ParseMusicInput("https://evil.com/music.youtube.com/watch?v=dQw4w9WgXcQ");
+            Assert(evilYtHost.Provider == "invalid", "Reject YouTube path on untrusted host");
+
+            var evilHttp = CPHInline.ParseMusicInput("http://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT");
+            Assert(evilHttp.Provider == "invalid", "Reject non-HTTPS music URL");
+
+            var evilJs = CPHInline.ParseMusicInput("javascript:alert(1)");
+            Assert(evilJs.Provider == "invalid", "Reject javascript: scheme");
+
+            var evilFile = CPHInline.ParseMusicInput("file:///C:/Windows/System32/cmd.exe");
+            Assert(evilFile.Provider == "invalid", "Reject file:// scheme");
+
+            var evilGeneric = CPHInline.ParseMusicInput("https://evil.com/malware.exe");
+            Assert(evilGeneric.Provider == "invalid", "Reject arbitrary https:// URL");
+
+            Assert(CPHInline.TryNormalizeSafePlaybackDeepLink("spotify:track:4cOdK2wGLETKBW3PvgPWqT", out string normSp) && normSp == "spotify:track:4cOdK2wGLETKBW3PvgPWqT", "Allow canonical spotify:track URI");
+            Assert(CPHInline.TryNormalizeSafePlaybackDeepLink("tidal://track/123456789", out string normTi) && normTi == "tidal://track/123456789", "Allow canonical tidal://track URI");
+            Assert(CPHInline.TryNormalizeSafePlaybackDeepLink("https://music.amazon.de/albums/B08XYZ123?trackAsin=B08TRK999", out string normAm) && normAm == "https://music.amazon.de/tracks/B08TRK999", "Normalize safe Amazon Music deep-link");
+            Assert(!CPHInline.TryNormalizeSafePlaybackDeepLink("https://evil.com/phishing", out _), "Block arbitrary https:// deep-link");
+            Assert(!CPHInline.TryNormalizeSafePlaybackDeepLink("spotify:track:4cOdK2wGLETKBW3PvgPWqT\" --flag", out _), "Block quote/argument injection in spotify: deep-link");
+            Assert(!CPHInline.TryNormalizeSafePlaybackDeepLink("tidal://track/12345;calc.exe", out _), "Block trailing payload in tidal:// deep-link");
 
             // 2. ISO-8601 Duration Parser
             Assert(CPHInline.ParseIso8601DurationMs("PT3M45S") == 225000, "ISO-8601 Duration PT3M45S == 225000ms");

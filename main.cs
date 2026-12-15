@@ -70,7 +70,9 @@ public class CPHInline
 
     private const string GitHubTokenFileName = "github_token.txt";
     private const string SpotifyAuthFileName = "spotify_auth.txt";
+    private const string SpotifyClientIdFileName = "spotify_client_id.txt";
     private const string TidalAuthFileName = "tidal_auth.txt";
+    private const string TidalClientIdFileName = "tidal_client_id.txt";
     private const string YouTubeApiKeyFileName = "youtube_api_key.txt";
     private const string GitHubTokenEnvVar = "SBOT_MUSIC_GITHUB_TOKEN";
     private const string Sha256SumsFileName = "SHA256SUMS";
@@ -793,7 +795,35 @@ public class CPHInline
 
                     string json = File.ReadAllText(path, Encoding.UTF8);
                     PluginSettings loaded = JsonConvert.DeserializeObject<PluginSettings>(json);
-                    CachedSettings = NormalizeSettings(loaded);
+                    PluginSettings normalized = NormalizeSettings(loaded);
+                    bool migratedClientIds = false;
+                    if (!string.IsNullOrWhiteSpace(normalized.SpotifyClientId))
+                    {
+                        if (SaveSpotifyClientId(normalized.SpotifyClientId))
+                        {
+                            normalized.SpotifyClientId = "";
+                            migratedClientIds = true;
+                        }
+                    }
+                    if (!string.IsNullOrWhiteSpace(normalized.TidalClientId))
+                    {
+                        if (SaveTidalClientId(normalized.TidalClientId))
+                        {
+                            normalized.TidalClientId = "";
+                            migratedClientIds = true;
+                        }
+                    }
+                    if (migratedClientIds)
+                    {
+                        try
+                        {
+                            SaveSettingsInternal(normalized, createBackup: false);
+                            writeUtc = File.GetLastWriteTimeUtc(path);
+                            CPH.LogInfo($"{LogTag} Migrated Client-IDs from settings.json to DPAPI-encrypted files.");
+                        }
+                        catch { }
+                    }
+                    CachedSettings = normalized;
                     CachedSettingsWriteUtc = writeUtc;
                     CachedSettingsPath = path;
                     return CachedSettings;
@@ -946,7 +976,10 @@ public class CPHInline
                 catch { }
             }
 
-            string json = JsonConvert.SerializeObject(normalized, Formatting.Indented);
+            PluginSettings toPersist = normalized.Clone();
+            toPersist.SpotifyClientId = "";
+            toPersist.TidalClientId = "";
+            string json = JsonConvert.SerializeObject(toPersist, Formatting.Indented);
             string tmpPath = settingsPath + ".tmp";
             File.WriteAllText(tmpPath, json, new UTF8Encoding(false));
             if (File.Exists(settingsPath))
@@ -1112,6 +1145,26 @@ public class CPHInline
             CPH.LogWarn($"{LogTag} Failed to save secret file: {SanitizeLogText(ex.Message)}");
             return false;
         }
+    }
+
+    public string GetSpotifyClientId()
+    {
+        return StripControlChars(ReadSecretFile(SpotifyClientIdFileName) ?? "").Trim();
+    }
+
+    public bool SaveSpotifyClientId(string clientId)
+    {
+        return SaveSecretFile(SpotifyClientIdFileName, StripControlChars(clientId ?? "").Trim());
+    }
+
+    public string GetTidalClientId()
+    {
+        return StripControlChars(ReadSecretFile(TidalClientIdFileName) ?? "").Trim();
+    }
+
+    public bool SaveTidalClientId(string clientId)
+    {
+        return SaveSecretFile(TidalClientIdFileName, StripControlChars(clientId ?? "").Trim());
     }
 
     // =========================================================================
@@ -1300,23 +1353,67 @@ public class CPHInline
     }
 
     // =========================================================================
-    // 07. URL PARSER (SPOTIFY, TIDAL, YOUTUBE / YTM, AMAZON MUSIC)
+    // 07. URL PARSER (SPOTIFY, TIDAL, YOUTUBE / YTM, AMAZON MUSIC) — HARDENED
     // =========================================================================
-    private static readonly Regex SpotifyTrackRegex = new Regex(
-        @"(?:spotify:track:|open\.spotify\.com/(?:intl-[a-z]{2}/)?track/)([A-Za-z0-9]{22})",
+    private static readonly HashSet<string> AllowedAmazonMusicHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "music.amazon.com", "music.amazon.de", "music.amazon.co.uk", "music.amazon.fr",
+        "music.amazon.es", "music.amazon.it", "music.amazon.co.jp", "music.amazon.ca",
+        "music.amazon.com.au", "music.amazon.com.br", "music.amazon.in", "music.amazon.com.mx",
+        "music.amazon.nl", "music.amazon.pl", "music.amazon.se", "music.amazon.sg"
+    };
+
+    private static readonly Regex SpotifyUriRegex = new Regex(
+        @"^spotify:track:([A-Za-z0-9]{22})$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
 
-    private static readonly Regex TidalTrackRegex = new Regex(
-        @"(?:tidal://track/|(?:listen\.)?tidal\.com/(?:browse/)?track/)(\d+)",
+    private static readonly Regex SpotifyPathRegex = new Regex(
+        @"^/(?:intl-[a-z]{2}/)?track/([A-Za-z0-9]{22})/?$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
 
-    private static readonly Regex YouTubeVideoRegex = new Regex(
-        @"(?:(?:music\.)?youtube\.com/(?:watch\?(?:[^&\s]*&)*v=|shorts/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})",
+    private static readonly Regex TidalUriRegex = new Regex(
+        @"^tidal://track/(\d{1,16})$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
 
-    private static readonly Regex AmazonMusicRegex = new Regex(
-        @"music\.amazon\.[a-z.]+/(?:tracks|albums|playlists)/([A-Za-z0-9]+)(?:[^\s]*trackAsin=([A-Za-z0-9]+))?",
+    private static readonly Regex TidalPathRegex = new Regex(
+        @"^/(?:browse/)?track/(\d{1,16})/?$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
+
+    private static readonly Regex YouTubeShortPathRegex = new Regex(
+        @"^/(?:shorts|embed)/([A-Za-z0-9_-]{11})/?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
+
+    private static readonly Regex YouTubeBePathRegex = new Regex(
+        @"^/([A-Za-z0-9_-]{11})/?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
+
+    private static readonly Regex YouTubeQueryVRegex = new Regex(
+        @"(?:^\?|&)v=([A-Za-z0-9_-]{11})(?:&|$)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
+
+    private static readonly Regex AmazonPathRegex = new Regex(
+        @"^/(tracks|albums|playlists)/([A-Za-z0-9]{1,32})/?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
+
+    private static readonly Regex AmazonTrackAsinRegex = new Regex(
+        @"(?:^\?|&)trackAsin=([A-Za-z0-9]{1,32})(?:&|$)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
+
+    private static readonly Regex SchemePrefixRegex = new Regex(
+        @"^[a-z][a-z0-9+.-]*:",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
+
+    private static bool ContainsUnsafeUriChars(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return true;
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (char.IsWhiteSpace(c) || char.IsControl(c) || c == '"' || c == '\'' || c == '\\' || c == '<' || c == '>')
+                return true;
+        }
+        return false;
+    }
 
     public static ParsedMusicLink ParseMusicInput(string rawInput)
     {
@@ -1331,48 +1428,164 @@ public class CPHInline
         if (string.IsNullOrEmpty(input))
             return result;
 
-        Match mSp = SpotifyTrackRegex.Match(input);
-        if (mSp.Success)
+        // 1. Native deep-link schemes (strictly anchored)
+        Match mSpUri = SpotifyUriRegex.Match(input);
+        if (mSpUri.Success)
         {
             result.Provider = "spotify";
-            result.TrackId = mSp.Groups[1].Value;
+            result.TrackId = mSpUri.Groups[1].Value;
             result.OriginalUrl = "https://open.spotify.com/track/" + result.TrackId;
             return result;
         }
 
-        Match mTi = TidalTrackRegex.Match(input);
-        if (mTi.Success)
+        Match mTiUri = TidalUriRegex.Match(input);
+        if (mTiUri.Success)
         {
             result.Provider = "tidal";
-            result.TrackId = mTi.Groups[1].Value;
+            result.TrackId = mTiUri.Groups[1].Value;
             result.OriginalUrl = "https://listen.tidal.com/track/" + result.TrackId;
             return result;
         }
 
-        Match mYt = YouTubeVideoRegex.Match(input);
-        if (mYt.Success)
+        // 2. Any input that looks like a URL/scheme must pass strict HTTPS + host allowlist validation
+        bool looksLikeUrl = input.IndexOf("://", StringComparison.Ordinal) >= 0 ||
+                            SchemePrefixRegex.IsMatch(input);
+        if (looksLikeUrl)
         {
-            result.Provider = "youtube";
-            result.TrackId = mYt.Groups[1].Value;
-            result.OriginalUrl = input.IndexOf("music.youtube.com", StringComparison.OrdinalIgnoreCase) >= 0
-                ? "https://music.youtube.com/watch?v=" + result.TrackId
-                : "https://www.youtube.com/watch?v=" + result.TrackId;
-            return result;
-        }
+            if (input.Length > 512 || ContainsUnsafeUriChars(input) ||
+                !Uri.TryCreate(input, UriKind.Absolute, out Uri uri) ||
+                !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ||
+                !uri.IsDefaultPort ||
+                !string.IsNullOrEmpty(uri.UserInfo))
+            {
+                result.Provider = "invalid";
+                result.Query = "";
+                return result;
+            }
 
-        Match mAm = AmazonMusicRegex.Match(input);
-        if (mAm.Success)
-        {
-            result.Provider = "amazon";
-            string asin = mAm.Groups[2].Success && !string.IsNullOrEmpty(mAm.Groups[2].Value)
-                ? mAm.Groups[2].Value
-                : mAm.Groups[1].Value;
-            result.TrackId = asin;
-            result.OriginalUrl = input;
+            string host = (uri.Host ?? "").ToLowerInvariant();
+            string path = uri.AbsolutePath ?? "";
+            string query = uri.Query ?? "";
+
+            if (host == "open.spotify.com")
+            {
+                Match m = SpotifyPathRegex.Match(path);
+                if (m.Success)
+                {
+                    result.Provider = "spotify";
+                    result.TrackId = m.Groups[1].Value;
+                    result.OriginalUrl = "https://open.spotify.com/track/" + result.TrackId;
+                    return result;
+                }
+            }
+            else if (host == "listen.tidal.com" || host == "tidal.com")
+            {
+                Match m = TidalPathRegex.Match(path);
+                if (m.Success)
+                {
+                    result.Provider = "tidal";
+                    result.TrackId = m.Groups[1].Value;
+                    result.OriginalUrl = "https://listen.tidal.com/track/" + result.TrackId;
+                    return result;
+                }
+            }
+            else if (host == "www.youtube.com" || host == "youtube.com" || host == "m.youtube.com" || host == "music.youtube.com")
+            {
+                string videoId = null;
+                if (string.Equals(path, "/watch", StringComparison.OrdinalIgnoreCase))
+                {
+                    Match mv = YouTubeQueryVRegex.Match(query);
+                    if (mv.Success) videoId = mv.Groups[1].Value;
+                }
+                else
+                {
+                    Match ms = YouTubeShortPathRegex.Match(path);
+                    if (ms.Success) videoId = ms.Groups[1].Value;
+                }
+
+                if (!string.IsNullOrEmpty(videoId))
+                {
+                    result.Provider = "youtube";
+                    result.TrackId = videoId;
+                    result.OriginalUrl = (host == "music.youtube.com"
+                        ? "https://music.youtube.com/watch?v="
+                        : "https://www.youtube.com/watch?v=") + result.TrackId;
+                    return result;
+                }
+            }
+            else if (host == "youtu.be")
+            {
+                Match m = YouTubeBePathRegex.Match(path);
+                if (m.Success)
+                {
+                    result.Provider = "youtube";
+                    result.TrackId = m.Groups[1].Value;
+                    result.OriginalUrl = "https://www.youtube.com/watch?v=" + result.TrackId;
+                    return result;
+                }
+            }
+            else if (AllowedAmazonMusicHosts.Contains(host))
+            {
+                Match m = AmazonPathRegex.Match(path);
+                if (m.Success)
+                {
+                    string kind = m.Groups[1].Value.ToLowerInvariant();
+                    string pathId = m.Groups[2].Value;
+                    Match mAsin = AmazonTrackAsinRegex.Match(query);
+                    string asin = mAsin.Success ? mAsin.Groups[1].Value : pathId;
+                    result.Provider = "amazon";
+                    result.TrackId = asin;
+                    result.OriginalUrl = mAsin.Success || kind == "tracks"
+                        ? "https://" + host + "/tracks/" + asin
+                        : "https://" + host + "/" + kind + "/" + pathId;
+                    return result;
+                }
+            }
+
+            result.Provider = "invalid";
+            result.Query = "";
             return result;
         }
 
         return result;
+    }
+
+    public static bool TryNormalizeSafePlaybackDeepLink(string rawUri, out string normalizedUri)
+    {
+        normalizedUri = null;
+        string cleaned = StripControlChars(rawUri ?? "").Trim();
+        if (string.IsNullOrEmpty(cleaned) || cleaned.Length > 256 || ContainsUnsafeUriChars(cleaned))
+            return false;
+
+        Match mSp = SpotifyUriRegex.Match(cleaned);
+        if (mSp.Success)
+        {
+            normalizedUri = "spotify:track:" + mSp.Groups[1].Value;
+            return true;
+        }
+
+        Match mTi = TidalUriRegex.Match(cleaned);
+        if (mTi.Success)
+        {
+            normalizedUri = "tidal://track/" + mTi.Groups[1].Value;
+            return true;
+        }
+
+        if (!cleaned.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        ParsedMusicLink parsed = ParseMusicInput(cleaned);
+        if ((parsed.Provider == "spotify" || parsed.Provider == "tidal" ||
+             parsed.Provider == "youtube" || parsed.Provider == "amazon") &&
+            !string.IsNullOrEmpty(parsed.OriginalUrl) &&
+            parsed.OriginalUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+            !ContainsUnsafeUriChars(parsed.OriginalUrl))
+        {
+            normalizedUri = parsed.OriginalUrl;
+            return true;
+        }
+
+        return false;
     }
 
     public static int ParseIso8601DurationMs(string isoDuration)
@@ -2044,7 +2257,7 @@ public class CPHInline
     private string GetSpotifyToken(PluginSettings settings)
     {
         if (settings == null || !settings.SpotifyEnabled) return "";
-        return EnsureOAuthAccessToken(SpotifyAuthFileName, settings.SpotifyClientId, "https://accounts.spotify.com/api/token", "accounts.spotify.com");
+        return EnsureOAuthAccessToken(SpotifyAuthFileName, GetSpotifyClientId(), "https://accounts.spotify.com/api/token", "accounts.spotify.com");
     }
 
     private MusicTrack ParseSpotifyTrackObject(JObject item)
@@ -2236,7 +2449,7 @@ public class CPHInline
     private string GetTidalToken(PluginSettings settings)
     {
         if (settings == null || !settings.TidalEnabled) return "";
-        return EnsureOAuthAccessToken(TidalAuthFileName, settings.TidalClientId, "https://auth.tidal.com/v1/oauth2/token", "auth.tidal.com");
+        return EnsureOAuthAccessToken(TidalAuthFileName, GetTidalClientId(), "https://auth.tidal.com/v1/oauth2/token", "auth.tidal.com");
     }
 
     private MusicTrack GetTidalTrackById(string trackId, PluginSettings settings)
@@ -2403,6 +2616,11 @@ public class CPHInline
     private MusicTrack ResolveMusicTrack(string rawInput, PluginSettings settings)
     {
         ParsedMusicLink parsed = ParseMusicInput(rawInput);
+        if (parsed.Provider == "invalid")
+        {
+            LogDebug("Rejected untrusted or unsupported music URL.");
+            return null;
+        }
         if (string.IsNullOrEmpty(parsed.Query) && string.IsNullOrEmpty(parsed.TrackId))
             return null;
 
@@ -2804,18 +3022,19 @@ while ($true) {
 
         if (settings.OpenDeepLinkOnSmtcAdvance && !string.IsNullOrEmpty(entry.Track.Uri))
         {
-            string uri = entry.Track.Uri;
-            if (uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                uri.StartsWith("tidal://", StringComparison.OrdinalIgnoreCase) ||
-                uri.StartsWith("spotify:", StringComparison.OrdinalIgnoreCase))
+            if (TryNormalizeSafePlaybackDeepLink(entry.Track.Uri, out string safeUri))
             {
                 try
                 {
-                    Process.Start(new ProcessStartInfo { FileName = uri, UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo { FileName = safeUri, UseShellExecute = true });
                     entry.DispatchedToPlayer = true;
                     return true;
                 }
                 catch { }
+            }
+            else
+            {
+                CPH.LogWarn($"{LogTag} Blocked unsafe playback deep-link.");
             }
         }
         return false;
@@ -4782,8 +5001,16 @@ while ($true) {
                             <TextBlock Text=""&#127911; SPOTIFY (OAUTH2 PKCE + CONNECT)"" Style=""{StaticResource SectionTitle}""/>
                             <CheckBox x:Name=""ChkSpotifyEnabled"" Content=""Spotify Web API &amp; Connect aktivieren"" Style=""{StaticResource DarkCheckBox}""/>
                             <CheckBox x:Name=""ChkCrossResolveSpotify"" Content=""Tidal/YouTube-Requests automatisch auf Spotify auflösen"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,2,0,8""/>
-                            <TextBlock Text=""Spotify App Client-ID (kostenlos im Spotify Developer Dashboard erstellen)"" Style=""{StaticResource FieldLabel}""/>
-                            <TextBox x:Name=""TxtSpotifyClientId"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,6""/>
+                            <TextBlock Text=""Spotify App Client-ID (DPAPI-verschlüsselt, kostenlos im Spotify Developer Dashboard erstellen)"" Style=""{StaticResource FieldLabel}""/>
+                            <Grid Margin=""0,0,0,6"">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width=""*""/>
+                                    <ColumnDefinition Width=""Auto""/>
+                                </Grid.ColumnDefinitions>
+                                <PasswordBox x:Name=""PwdSpotifyClientId"" Grid.Column=""0"" PasswordChar=""*"" Style=""{StaticResource DarkPasswordBox}""/>
+                                <TextBox x:Name=""TxtSpotifyClientId"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}"" Visibility=""Collapsed""/>
+                                <Button x:Name=""BtnToggleSpotifyClientId"" Grid.Column=""1"" Content=""&#128065;"" ToolTip=""Client-ID ein-/ausblenden"" Style=""{StaticResource DarkButton}"" Padding=""10,0"" Margin=""6,0,0,0"" MinWidth=""36""/>
+                            </Grid>
                             <Border Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" CornerRadius=""5"" Padding=""8,5"" Margin=""0,0,0,6"">
                                 <TextBlock x:Name=""TxtSpotifyRedirectPreview"" Text=""Redirect-URI: http://127.0.0.1:27182/callback"" FontFamily=""Consolas"" FontSize=""11.5"" Foreground=""#6AE6FF"" TextWrapping=""Wrap""/>
                             </Border>
@@ -4807,8 +5034,16 @@ while ($true) {
                         <StackPanel>
                             <TextBlock Text=""&#127754; TIDAL &amp; YOUTUBE MUSIC APIS"" Style=""{StaticResource SectionTitle}""/>
                             <CheckBox x:Name=""ChkTidalEnabled"" Content=""Tidal OpenAPI v2 aktivieren"" Style=""{StaticResource DarkCheckBox}""/>
-                            <TextBlock Text=""Tidal Client-ID (kostenlos im Tidal Developer Portal erstellen)"" Style=""{StaticResource FieldLabel}"" Margin=""0,4,0,4""/>
-                            <TextBox x:Name=""TxtTidalClientId"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,6""/>
+                            <TextBlock Text=""Tidal Client-ID (DPAPI-verschlüsselt, kostenlos im Tidal Developer Portal erstellen)"" Style=""{StaticResource FieldLabel}"" Margin=""0,4,0,4""/>
+                            <Grid Margin=""0,0,0,6"">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width=""*""/>
+                                    <ColumnDefinition Width=""Auto""/>
+                                </Grid.ColumnDefinitions>
+                                <PasswordBox x:Name=""PwdTidalClientId"" Grid.Column=""0"" PasswordChar=""*"" Style=""{StaticResource DarkPasswordBox}""/>
+                                <TextBox x:Name=""TxtTidalClientId"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}"" Visibility=""Collapsed""/>
+                                <Button x:Name=""BtnToggleTidalClientId"" Grid.Column=""1"" Content=""&#128065;"" ToolTip=""Client-ID ein-/ausblenden"" Style=""{StaticResource DarkButton}"" Padding=""10,0"" Margin=""6,0,0,0"" MinWidth=""36""/>
+                            </Grid>
                             <Border Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" CornerRadius=""5"" Padding=""8,5"" Margin=""0,0,0,6"">
                                 <TextBlock x:Name=""TxtTidalRedirectPreview"" Text=""Redirect-URI: http://127.0.0.1:27182/callback"" FontFamily=""Consolas"" FontSize=""11.5"" Foreground=""#6AE6FF"" TextWrapping=""Wrap""/>
                             </Border>
@@ -4964,7 +5199,7 @@ while ($true) {
                         <TextBlock DockPanel.Dock=""Top"" Text=""&#128736; DIAGNOSE, DEBUG &amp; ABLAGE"" Style=""{StaticResource SectionTitle}""/>
                         <CheckBox x:Name=""ChkDebug"" DockPanel.Dock=""Top"" Content=""Erweitertes Debug-Logging im Streamer.bot-Log aktivieren"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,12""/>
                         <Border DockPanel.Dock=""Top"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12"">
-                            <TextBlock Text=""&#128190; Einheitliche Plugin-Ablagestruktur:&#10;• plugins\sbot_music\data\settings.json&#10;• plugins\sbot_music\data\backups\ (10er-Rotation)&#10;• plugins\sbot_music\data\spotify_auth.txt (DPAPI)&#10;• plugins\sbot_music\data\tidal_auth.txt (DPAPI)&#10;• plugins\sbot_music\data\youtube_api_key.txt (DPAPI)&#10;• plugins\sbot_music\updates\&lt;ver|dev-sha&gt;\"" Style=""{StaticResource MutedHint}""/>
+                            <TextBlock Text=""&#128190; Einheitliche Plugin-Ablagestruktur:&#10;• plugins\sbot_music\data\settings.json&#10;• plugins\sbot_music\data\backups\ (10er-Rotation)&#10;• plugins\sbot_music\data\spotify_client_id.txt (DPAPI)&#10;• plugins\sbot_music\data\spotify_auth.txt (DPAPI)&#10;• plugins\sbot_music\data\tidal_client_id.txt (DPAPI)&#10;• plugins\sbot_music\data\tidal_auth.txt (DPAPI)&#10;• plugins\sbot_music\data\youtube_api_key.txt (DPAPI)&#10;• plugins\sbot_music\updates\&lt;ver|dev-sha&gt;\"" Style=""{StaticResource MutedHint}""/>
                         </Border>
                         <Grid DockPanel.Dock=""Bottom"" VerticalAlignment=""Bottom"" Margin=""0,12,0,0"">
                             <Grid.RowDefinitions>
@@ -5135,7 +5370,9 @@ while ($true) {
         // Tab 2 Provider Controls
         var chkSpotifyEnabled = (CheckBox)win.FindName("ChkSpotifyEnabled");
         var chkCrossResolveSpotify = (CheckBox)win.FindName("ChkCrossResolveSpotify");
+        var pwdSpotifyClientId = (PasswordBox)win.FindName("PwdSpotifyClientId");
         var txtSpotifyClientId = (TextBox)win.FindName("TxtSpotifyClientId");
+        var btnToggleSpotifyClientId = (Button)win.FindName("BtnToggleSpotifyClientId");
         var txtSpotifyAuthStatus = (TextBlock)win.FindName("TxtSpotifyAuthStatus");
         var btnSpotifyConnect = (Button)win.FindName("BtnSpotifyConnect");
         var btnSpotifyDisconnect = (Button)win.FindName("BtnSpotifyDisconnect");
@@ -5146,7 +5383,9 @@ while ($true) {
         var cmbSpotifyDevice = (ComboBox)win.FindName("CmbSpotifyDevice");
 
         var chkTidalEnabled = (CheckBox)win.FindName("ChkTidalEnabled");
+        var pwdTidalClientId = (PasswordBox)win.FindName("PwdTidalClientId");
         var txtTidalClientId = (TextBox)win.FindName("TxtTidalClientId");
+        var btnToggleTidalClientId = (Button)win.FindName("BtnToggleTidalClientId");
         var txtTidalAuthStatus = (TextBlock)win.FindName("TxtTidalAuthStatus");
         var btnTidalConnect = (Button)win.FindName("BtnTidalConnect");
         var btnTidalDisconnect = (Button)win.FindName("BtnTidalDisconnect");
@@ -5391,9 +5630,13 @@ while ($true) {
 
             chkSpotifyEnabled.IsChecked = working.SpotifyEnabled;
             chkCrossResolveSpotify.IsChecked = working.CrossResolveToSpotify;
-            txtSpotifyClientId.Text = working.SpotifyClientId ?? "";
+            string spCid = GetSpotifyClientId();
+            pwdSpotifyClientId.Password = spCid;
+            txtSpotifyClientId.Text = spCid;
             chkTidalEnabled.IsChecked = working.TidalEnabled;
-            txtTidalClientId.Text = working.TidalClientId ?? "";
+            string tiCid = GetTidalClientId();
+            pwdTidalClientId.Password = tiCid;
+            txtTidalClientId.Text = tiCid;
             chkYouTubeEnabled.IsChecked = working.YouTubeEnabled;
             chkSmtcEnabled.IsChecked = working.SmtcEnabled;
             chkAmazonEnabled.IsChecked = working.AmazonMusicEnabled;
@@ -5453,11 +5696,11 @@ while ($true) {
 
             working.SpotifyEnabled = chkSpotifyEnabled.IsChecked == true;
             working.CrossResolveToSpotify = chkCrossResolveSpotify.IsChecked == true;
-            working.SpotifyClientId = txtSpotifyClientId.Text ?? "";
+            working.SpotifyClientId = "";
             if (cmbSpotifyDevice.SelectedItem is KeyValuePair<string, string> devKv)
                 working.SpotifyPreferredDeviceId = devKv.Key;
             working.TidalEnabled = chkTidalEnabled.IsChecked == true;
-            working.TidalClientId = txtTidalClientId.Text ?? "";
+            working.TidalClientId = "";
             working.YouTubeEnabled = chkYouTubeEnabled.IsChecked == true;
             working.SmtcEnabled = chkSmtcEnabled.IsChecked == true;
             working.AmazonMusicEnabled = chkAmazonEnabled.IsChecked == true;
@@ -5676,10 +5919,59 @@ while ($true) {
             txtTidalRedirectPreview.Text = preview;
         };
 
+        bool spotifyCidVisible = false;
+        Func<string> getSpotifyClientIdFromUi = delegate
+        {
+            return StripControlChars((spotifyCidVisible ? txtSpotifyClientId.Text : pwdSpotifyClientId.Password) ?? "").Trim();
+        };
+        btnToggleSpotifyClientId.Click += delegate
+        {
+            spotifyCidVisible = !spotifyCidVisible;
+            if (spotifyCidVisible)
+            {
+                txtSpotifyClientId.Text = pwdSpotifyClientId.Password ?? "";
+                pwdSpotifyClientId.Visibility = Visibility.Collapsed;
+                txtSpotifyClientId.Visibility = Visibility.Visible;
+                btnToggleSpotifyClientId.Content = "\U0001F648";
+            }
+            else
+            {
+                pwdSpotifyClientId.Password = txtSpotifyClientId.Text ?? "";
+                txtSpotifyClientId.Visibility = Visibility.Collapsed;
+                pwdSpotifyClientId.Visibility = Visibility.Visible;
+                btnToggleSpotifyClientId.Content = "\U0001F441";
+            }
+        };
+
+        bool tidalCidVisible = false;
+        Func<string> getTidalClientIdFromUi = delegate
+        {
+            return StripControlChars((tidalCidVisible ? txtTidalClientId.Text : pwdTidalClientId.Password) ?? "").Trim();
+        };
+        btnToggleTidalClientId.Click += delegate
+        {
+            tidalCidVisible = !tidalCidVisible;
+            if (tidalCidVisible)
+            {
+                txtTidalClientId.Text = pwdTidalClientId.Password ?? "";
+                pwdTidalClientId.Visibility = Visibility.Collapsed;
+                txtTidalClientId.Visibility = Visibility.Visible;
+                btnToggleTidalClientId.Content = "\U0001F648";
+            }
+            else
+            {
+                pwdTidalClientId.Password = txtTidalClientId.Text ?? "";
+                txtTidalClientId.Visibility = Visibility.Collapsed;
+                pwdTidalClientId.Visibility = Visibility.Visible;
+                btnToggleTidalClientId.Content = "\U0001F441";
+            }
+        };
+
         btnSpotifyConnect.Click += delegate
         {
             readFromUi();
-            string cid = working.SpotifyClientId;
+            string cid = getSpotifyClientIdFromUi();
+            if (!string.IsNullOrEmpty(cid)) SaveSpotifyClientId(cid);
             int port = working.OAuthCallbackPort;
             txtSpotifyAuthStatus.Text = "Status: Browser-Login läuft...";
             ThreadPool.QueueUserWorkItem(delegate
@@ -5724,7 +6016,8 @@ while ($true) {
         btnTidalConnect.Click += delegate
         {
             readFromUi();
-            string cid = working.TidalClientId;
+            string cid = getTidalClientIdFromUi();
+            if (!string.IsNullOrEmpty(cid)) SaveTidalClientId(cid);
             int port = working.OAuthCallbackPort;
             txtTidalAuthStatus.Text = "Status: Browser-Login läuft...";
             ThreadPool.QueueUserWorkItem(delegate
@@ -5922,11 +6215,13 @@ while ($true) {
         btnSave.Click += delegate
         {
             readFromUi();
-            if (SaveSettings(working))
+            bool spCidOk = SaveSpotifyClientId(getSpotifyClientIdFromUi());
+            bool tiCidOk = SaveTidalClientId(getTidalClientIdFromUi());
+            if (SaveSettings(working) && spCidOk && tiCidOk)
             {
                 if (File.Exists(GetSettingsFilePath()))
                     lastKnownSettingsWriteUtc = File.GetLastWriteTimeUtc(GetSettingsFilePath());
-                txtFooterStatus.Text = "Gespeichert • " + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+                txtFooterStatus.Text = "Gespeichert (Client-IDs DPAPI-verschlüsselt) • " + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
             }
             else
             {
