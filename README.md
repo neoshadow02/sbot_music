@@ -3,12 +3,12 @@
 ![Streamer.bot](https://img.shields.io/badge/Streamer.bot-v1.0.7%2B-blueviolet)
 ![C#](https://img.shields.io/badge/C%23-7.3%20%2F%20.NET%204.8-blue)
 ![Sprachen](https://img.shields.io/badge/Sprachen-8%20%2B%20custom-brightgreen)
-![Version](https://img.shields.io/badge/Version-v1.0.1-0284c7)
+![Version](https://img.shields.io/badge/Version-v1.1.0-0284c7)
 ![License](https://img.shields.io/badge/License-MIT-lightgrey)
 
 > 🧩 **Tipp:** Dieses Plugin lässt sich auch per 1-Klick über das **[Streamer.bot Plugin Center](https://github.com/neoshadow02/sbot_plugin_center)** installieren und aktuell halten.
 
-Zentrale Musik-Erkennung, Song-Request-Warteschlange und externe Player-Steuerung für **Spotify**, **Tidal**, **YouTube Music**, **Amazon Music** und **Windows SMTC** in Streamer.bot — inkl. feingranularer Benutzerrechte (RBAC), Twitch Channel Point Rewards mit Auto-Refund, nativer Dark-Mode WPF Settings-GUI und direkter Live-Anbindung an das **Zelda BotW Now-Playing Widget** (`sbot_overlay_zelda`).
+Zentrale Musik-Erkennung, Song-Request-Warteschlange und externe Player-Steuerung für **Spotify**, **Tidal**, **YouTube Music**, **Amazon Music**, **Apple Music** und **Windows SMTC** in Streamer.bot — inkl. feingranularer Benutzerrechte (RBAC), Twitch Channel Point Rewards mit Auto-Refund, nativer Dark-Mode WPF Settings-GUI und direkter Live-Anbindung an das **Zelda BotW Now-Playing Widget** (`sbot_overlay_zelda`).
 
 ---
 
@@ -60,7 +60,7 @@ Zentrale Musik-Erkennung, Song-Request-Warteschlange und externe Player-Steuerun
 1. **Import-String kopieren & importieren:** Kopiere den kompletten String aus [`import.sb`](import.sb) (oder nutze im Import-Dialog **Import from File**) → **Streamer.bot** → oben links **Import** → einfügen (**Strg+V**) → **Import**.
 2. **Referenzen prüfen & kompilieren (PFLICHT):** Öffne **`[Music Controller] - Core - Main Engine`** → Doppelklick auf **Execute C# Code** → Tab **References** → **Find Refs** klicken (stellt alle 8 Core- + WPF-Referenzen sicher) → **Save and Compile** *(oben rechts muss `Compiled successfully` erscheinen)*.
 3. **Settings-GUI öffnen:** Öffne die Action **`[Music Controller] - Settings GUI - Open GUI`** → Rechtsklick auf den **Test Trigger** → **Test Trigger** → unter Tab **2. Provider & APIs** Spotify/Tidal/YouTube/SMTC einrichten → **💾 Speichern**.
-4. **Commands & Timer aktivieren:** Unter **Commands** die importierten Befehle aktivieren *(Streamer.bot deaktiviert importierte Commands standardmäßig)* und unter **Settings → Timed Actions** sicherstellen, dass **`[Music Controller] - Timer - NowPlaying Sync`** (2s Intervall) aktiv ist.
+4. **Commands aktivieren:** Unter **Commands** die importierten Befehle aktivieren *(Streamer.bot deaktiviert importierte Commands standardmäßig)*. Ein separater 2-Sekunden-Timer ist ab v1.1.0 **nicht mehr nötig** — der Now-Playing-Sync läuft automatisch non-blocking im Hintergrund (`Init()`/`Dispose()`).
 
 > 💡 **Tipp zu Triggern (`Core > Misc > Comment`):** Alle Actions, in denen du manuell einen Trigger hinzufügen musst *(oder nach einem `import.sb`-Überschreiben neu zuordnen musst)*, enthalten ganz oben als erste Sub-Action einen farblich markierten **`Core > Misc > Comment`** (`TRIGGER ERFORDERLICH` in Orange / `TRIGGER OPTIONAL` in Blau) mit dem exakten Streamer.bot-Trigger-Pfad:
 > - **`[Music Controller] - Reward - Song Request`** → `Twitch -> Channel Reward -> Reward Redemption` *(Reward mit User-Texteingabe aktivieren!)*
@@ -70,7 +70,7 @@ Zentrale Musik-Erkennung, Song-Request-Warteschlange und externe Player-Steuerun
 > Für reguläre Updates nutze bevorzugt [`update.sb`](update.sb), damit deine zugeordneten Trigger erhalten bleiben.
 
 <details>
-<summary><b>📦 Vollständigen Streamer.bot Import-String anzeigen (import.sb — v1.0.1)</b></summary>
+<summary><b>📦 Vollständigen Streamer.bot Import-String anzeigen (import.sb — v1.1.0)</b></summary>
 
 <!-- IMPORT_SB_START -->
 ```text
@@ -96,28 +96,44 @@ Alle lokalen Dateien dieses Plugins liegen einheitlich und flach unter `<Streame
         │   ├── queue.json                   # Persistente Song-Request-Warteschlange
         │   ├── smtc_bridge.ps1              # Automatisch verwalteter Windows SMTC WinRT-Hintergrund-Worker
         │   ├── backups\                     # Automatische Backups bei jedem GUI-Speichern (letzte 10)
+        │   ├── spotify_client_id.txt        # DPAPI-verschlüsselte Spotify Client-ID
         │   ├── spotify_auth.txt             # DPAPI-verschlüsselte Spotify OAuth2-Tokens
+        │   ├── tidal_client_id.txt          # DPAPI-verschlüsselte Tidal Client-ID
         │   ├── tidal_auth.txt               # DPAPI-verschlüsselte Tidal OAuth2-Tokens
         │   ├── youtube_api_key.txt          # Optional: DPAPI-verschlüsselter YouTube Data API v3 Key
         │   └── github_token.txt             # Optional: Fine-Grained PAT (nur bei privatem GitHub-Repo)
         └── updates\
-            └── <ver|dev-sha>\               # Flacher Pfad (z. B. 1.0.0 oder dev-a4f91c2)
+            └── <ver|dev-sha>\               # Flacher Pfad (z. B. 1.1.0 oder dev-a4f91c2)
                 ├── update.sb                # Standard-Download (!musicGetUpdate)
                 └── import.sb                # Voll-Setup-Download (!musicGetUpdate full)
 ```
 
 ---
 
-## 🎧 Provider-Einrichtung (Spotify, Tidal, YouTube Music, Amazon Music & SMTC)
+## 🎧 Provider-Einrichtung (Spotify, Tidal, YouTube Music, Amazon Music, Apple Music & SMTC)
 
-In Tab **2. Provider & APIs** der Settings-GUI findest du direkte 1-Klick-Buttons für jedes Developer-Portal sowie zum Kopieren der aktiven Redirect-URI (`http://127.0.0.1:27182/callback`):
+In Tab **2. Provider & APIs** der Settings-GUI findest du direkte 1-Klick-Buttons für jedes Developer-Portal sowie zum Kopieren der aktiven Redirect-URI (`http://127.0.0.1:27182/callback`). Ist der lokale Port durch Windows-Richtlinien gesperrt, schaltet die GUI bei Spotify & Tidal automatisch auf den **manuellen Callback-URL-Fallback** um (kein offener Port erforderlich).
 
 | Anbieter | Now-Playing | Suche & Metadaten | Steuerung & Queue | Einrichtung |
 | :--- | :--- | :--- | :--- | :--- |
-| **Spotify** | Spotify Web API **+** SMTC-Fallback | Spotify Web API | **Spotify Connect API** (Play/Pause/Skip/Queue, erfordert Premium) | `🌐 Spotify Dashboard öffnen` → App erstellen → `📋 Redirect-URI kopieren` eintragen → **Web API** aktivieren → Client-ID einfügen → **`🔗 Mit Spotify verbinden`** |
-| **Tidal** | **Windows SMTC** | Tidal OpenAPI v2 | **Windows SMTC** + Deep-Link / Cross-Resolution | `🌐 Tidal Developer öffnen` → App erstellen → Redirect-URI eintragen → Client-ID einfügen → **`🔗 Mit Tidal verbinden`** |
+| **Spotify** | Spotify Web API **+** SMTC-Fallback | Spotify Web API **+** oEmbed-Fallback | **Spotify Connect API** (Play/Pause/Skip/Queue, erfordert Premium) | `🌐 Spotify Dashboard öffnen` → App erstellen → `📋 Redirect-URI kopieren` eintragen → **Web API** aktivieren → Client-ID einfügen (DPAPI-verschlüsselt) → **`🔗 Mit Spotify verbinden`** |
+| **Tidal** | **Windows SMTC** | Tidal OpenAPI v2 | **Windows SMTC** + Deep-Link / Cross-Resolution | `🌐 Tidal Developer öffnen` → App erstellen → Redirect-URI eintragen → Client-ID einfügen (DPAPI-verschlüsselt) → **`🔗 Mit Tidal verbinden`** |
 | **YouTube / YTM** | **Windows SMTC** | YouTube Data API v3 **+** oEmbed-Fallback | **Windows SMTC** + Cross-Resolution | Optional `🌐 Google Cloud API-Keys öffnen` → *YouTube Data API v3* aktivieren → Key speichern *(direkte YouTube-Links gehen auch ohne Key per oEmbed!)* |
 | **Amazon Music** | **Windows SMTC** | URL-Parser & SMTC | **Windows SMTC** + Cross-Resolution | **Kein Token nötig** — funktioniert direkt über die aktivierte Windows SMTC Bridge! |
+| **Apple Music** | **Windows SMTC** | Öffentliche **iTunes Lookup API** (Titel, Artist, Dauer, 600×600-Cover, Explicit) | **Windows SMTC** + Deep-Link / Cross-Resolution | **Kein Apple Developer Account nötig** — funktioniert direkt über die aktivierte Windows SMTC Bridge! |
+
+### 🔗 Erlaubte Musik-Links (URL-Allowlist & Injection-Schutz)
+
+Aus Sicherheitsgründen prüft `sbot_music` jede URL im Chat streng gegen eine **HTTPS- & Host-Allowlist** und baut alle Links kanonisch neu zusammen. Alle anderen Domains, `http://`-Links oder fremde Schemes (`file://`, `javascript:`, `data:` usw.) werden automatisch blockiert.
+
+| Anbieter | Erlaubte Hosts / Schemes | Erlaubte Link-Formate (Beispiele) |
+| :--- | :--- | :--- |
+| **Spotify** | `open.spotify.com`, `spotify:track:` | `https://open.spotify.com/track/<22-Zeichen-ID>`<br>`https://open.spotify.com/intl-de/track/<22-Zeichen-ID>`<br>`spotify:track:<22-Zeichen-ID>` |
+| **Tidal** | `listen.tidal.com`, `tidal.com`, `tidal://track/` | `https://listen.tidal.com/track/<Track-ID>`<br>`https://tidal.com/browse/track/<Track-ID>`<br>`tidal://track/<Track-ID>` |
+| **YouTube / YouTube Music** | `www.youtube.com`, `youtube.com`, `m.youtube.com`, `music.youtube.com`, `youtu.be` | `https://www.youtube.com/watch?v=<11-Zeichen-ID>`<br>`https://music.youtube.com/watch?v=<11-Zeichen-ID>`<br>`https://youtu.be/<11-Zeichen-ID>`<br>`https://www.youtube.com/shorts/<11-Zeichen-ID>`<br>`https://www.youtube.com/embed/<11-Zeichen-ID>` |
+| **Amazon Music** | `music.amazon.` + feste Länder-TLDs:<br>`com`, `de`, `co.uk`, `fr`, `es`, `it`, `co.jp`, `ca`, `com.au`, `com.br`, `in`, `com.mx`, `nl`, `pl`, `se`, `sg` | `https://music.amazon.de/tracks/<ASIN>`<br>`https://music.amazon.de/albums/<Album-ID>?trackAsin=<ASIN>`<br>`https://music.amazon.com/playlists/<Playlist-ID>` |
+| **Apple Music** | `music.apple.com` | `https://music.apple.com/<land>/song/<slug>/<Track-ID>`<br>`https://music.apple.com/<land>/album/<slug>/<Album-ID>?i=<Track-ID>` |
+| **Freie Textsuche** | *(ohne URL-Scheme)* | `!sr Zelda Breath of the Wild Main Theme` *(nutzt Spotify Web API oder YouTube Data API v3)* |
 
 ---
 
