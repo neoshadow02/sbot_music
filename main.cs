@@ -383,10 +383,11 @@ public class CPHInline
 
     public class ParsedMusicLink
     {
-        public string Provider { get; set; } // "spotify", "tidal", "youtube", "amazon", "search"
+        public string Provider { get; set; } // "spotify", "tidal", "youtube", "amazon", "search", "invalid"
         public string TrackId { get; set; }
         public string OriginalUrl { get; set; }
         public string Query { get; set; }
+        public string RejectReason { get; set; }
     }
 
     private class ChangelogEntry
@@ -1550,14 +1551,46 @@ public class CPHInline
                             input.IndexOf("://", StringComparison.Ordinal) >= 0;
         if (looksLikeUrl)
         {
-            if (leadingToken.Length > 512 || ContainsUnsafeUriChars(leadingToken) ||
-                !Uri.TryCreate(leadingToken, UriKind.Absolute, out Uri uri) ||
-                !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ||
-                !uri.IsDefaultPort ||
-                !string.IsNullOrEmpty(uri.UserInfo))
+            if (leadingToken.Length > 512)
             {
                 result.Provider = "invalid";
                 result.Query = "";
+                result.RejectReason = "url_too_long(" + leadingToken.Length + ")";
+                return result;
+            }
+            if (ContainsUnsafeUriChars(leadingToken))
+            {
+                result.Provider = "invalid";
+                result.Query = "";
+                result.RejectReason = "unsafe_chars_in_token";
+                return result;
+            }
+            if (!Uri.TryCreate(leadingToken, UriKind.Absolute, out Uri uri))
+            {
+                result.Provider = "invalid";
+                result.Query = "";
+                result.RejectReason = "uri_parse_failed(token=" + leadingToken + ")";
+                return result;
+            }
+            if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+            {
+                result.Provider = "invalid";
+                result.Query = "";
+                result.RejectReason = "disallowed_scheme(" + uri.Scheme + ")";
+                return result;
+            }
+            if (!uri.IsDefaultPort)
+            {
+                result.Provider = "invalid";
+                result.Query = "";
+                result.RejectReason = "non_default_port(" + uri.Port + ")";
+                return result;
+            }
+            if (!string.IsNullOrEmpty(uri.UserInfo))
+            {
+                result.Provider = "invalid";
+                result.Query = "";
+                result.RejectReason = "userinfo_not_allowed";
                 return result;
             }
 
@@ -1642,6 +1675,7 @@ public class CPHInline
 
             result.Provider = "invalid";
             result.Query = "";
+            result.RejectReason = "host_or_path_rejected(host=" + host + ", path=" + path + ")";
             return result;
         }
 
@@ -2910,9 +2944,12 @@ public class CPHInline
     private MusicTrack ResolveMusicTrack(string rawInput, PluginSettings settings)
     {
         ParsedMusicLink parsed = ParseMusicInput(rawInput);
+        LogDebug("ResolveMusicTrack input='" + SanitizeLogText(rawInput ?? "") + "' (len=" + (rawInput != null ? rawInput.Length : 0) +
+            ") -> provider=" + (parsed.Provider ?? "") + ", trackId=" + (parsed.TrackId ?? "") +
+            (string.IsNullOrEmpty(parsed.RejectReason) ? "" : ", rejectReason=" + SanitizeLogText(parsed.RejectReason)));
         if (parsed.Provider == "invalid")
         {
-            LogDebug("Rejected untrusted or unsupported music URL.");
+            LogDebug("Rejected untrusted or unsupported music URL. reason=" + SanitizeLogText(parsed.RejectReason ?? "unknown"));
             return null;
         }
         if (string.IsNullOrEmpty(parsed.Query) && string.IsNullOrEmpty(parsed.TrackId))
@@ -3431,6 +3468,9 @@ while ($true) {
             }
 
             string rawInput = GetArgString("rawInput").Trim();
+            LogDebug("HandleSongRequest user='" + SanitizeLogText(userName) + "' source='" + SanitizeLogText(GetArgString("commandSource")) +
+                "' cmd='" + SanitizeLogText(GetArgString("command")) + "' isReward=" + isReward +
+                " rawInput='" + SanitizeLogText(rawInput) + "'");
             string lower = rawInput.ToLowerInvariant();
             if (!isReward && (lower == "on" || lower == "off" || lower == "an" || lower == "aus" || lower == "toggle"))
             {
