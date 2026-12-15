@@ -2079,6 +2079,169 @@ public class CPHInline
         return SaveSecretFile(secretFileName, json);
     }
 
+    private class PendingOAuthSession
+    {
+        public string ProviderName;
+        public string ClientId;
+        public string TokenEndpoint;
+        public string TokenAllowedHost;
+        public string Scopes;
+        public string SecretFileName;
+        public string RedirectUri;
+        public string State;
+        public string Verifier;
+        public DateTime CreatedUtc;
+    }
+
+    private static readonly Dictionary<string, PendingOAuthSession> PendingOAuthSessions =
+        new Dictionary<string, PendingOAuthSession>(StringComparer.OrdinalIgnoreCase);
+
+    public static bool TryParseOAuthCallbackUrl(string rawInput, out string code, out string state, out string error)
+    {
+        code = "";
+        state = "";
+        error = "";
+        string cleaned = StripControlChars(rawInput ?? "").Trim();
+        if (string.IsNullOrEmpty(cleaned) || cleaned.Length > 4096)
+            return false;
+
+        string query = "";
+        if (cleaned.IndexOf("://", StringComparison.Ordinal) >= 0)
+        {
+            if (!Uri.TryCreate(cleaned, UriKind.Absolute, out Uri uri))
+                return false;
+            query = uri.Query ?? "";
+        }
+        else
+        {
+            query = cleaned;
+        }
+
+        if (query.StartsWith("?", StringComparison.Ordinal))
+            query = query.Substring(1);
+        int hashIdx = query.IndexOf('#');
+        if (hashIdx >= 0)
+            query = query.Substring(0, hashIdx);
+
+        if (string.IsNullOrEmpty(query))
+            return false;
+
+        string[] pairs = query.Split('&');
+        for (int i = 0; i < pairs.Length; i++)
+        {
+            string pair = pairs[i];
+            if (string.IsNullOrEmpty(pair)) continue;
+            int eq = pair.IndexOf('=');
+            if (eq <= 0) continue;
+            string k = Uri.UnescapeDataString(pair.Substring(0, eq).Replace('+', ' '));
+            string v = Uri.UnescapeDataString(pair.Substring(eq + 1).Replace('+', ' '));
+            if (string.Equals(k, "code", StringComparison.OrdinalIgnoreCase)) code = v;
+            else if (string.Equals(k, "state", StringComparison.OrdinalIgnoreCase)) state = v;
+            else if (string.Equals(k, "error", StringComparison.OrdinalIgnoreCase)) error = v;
+        }
+
+        return !string.IsNullOrEmpty(code) || !string.IsNullOrEmpty(error);
+    }
+
+    private bool ExchangeOAuthCodeForToken(
+        PendingOAuthSession session,
+        string code,
+        string returnedState,
+        string err,
+        out string statusMessage)
+    {
+        statusMessage = "";
+        if (session == null)
+        {
+            statusMessage = "Keine aktive Login-Sitzung gefunden. Bitte zuerst auf Verbinden klicken.";
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(err) || string.IsNullOrEmpty(code) || !string.Equals(session.State, returnedState, StringComparison.Ordinal))
+        {
+            statusMessage = session.ProviderName + "-Autorisierung fehlgeschlagen oder State ungültig.";
+            return false;
+        }
+
+        string formBody = "grant_type=authorization_code" +
+            "&code=" + Uri.EscapeDataString(code) +
+            "&redirect_uri=" + Uri.EscapeDataString(session.RedirectUri) +
+            "&client_id=" + Uri.EscapeDataString(session.ClientId) +
+            "&code_verifier=" + Uri.EscapeDataString(session.Verifier);
+
+        string tokenJson = HttpSendBounded(
+            session.TokenEndpoint, "POST", new string[] { session.TokenAllowedHost }, null,
+            "application/x-www-form-urlencoded", formBody, "application/json",
+            ProviderHttpTimeoutMs, MaxProviderJsonBytes, out int sc);
+
+        if (sc < 200 || sc >= 300 || string.IsNullOrWhiteSpace(tokenJson))
+        {
+            statusMessage = session.ProviderName + " Token-Austausch fehlgeschlagen (HTTP " + sc + ").";
+            return false;
+        }
+
+        JObject obj = JObject.Parse(tokenJson);
+        string access = obj["access_token"] != null ? obj["access_token"].ToString() : "";
+        string refresh = obj["refresh_token"] != null ? obj["refresh_token"].ToString() : "";
+        int expiresIn = obj["expires_in"] != null ? obj["expires_in"].Value<int>() : 3600;
+        if (string.IsNullOrEmpty(access))
+        {
+            statusMessage = session.ProviderName + " lieferte kein Access-Token.";
+            return false;
+        }
+
+        var tokenData = new OAuthTokenData
+        {
+            ClientId = session.ClientId,
+            AccessToken = access,
+            RefreshToken = refresh,
+            Scope = session.Scopes,
+            ExpiresAtUtc = GetUtcNow().AddSeconds(expiresIn).ToString("o", CultureInfo.InvariantCulture)
+        };
+
+        if (!SaveOAuthToken(session.SecretFileName, tokenData))
+        {
+            statusMessage = "DPAPI-Verschlüsselung fehlgeschlagen — Token nicht gespeichert.";
+            return false;
+        }
+
+        lock (StateLock) { PendingOAuthSessions.Remove(session.ProviderName); }
+        statusMessage = session.ProviderName + " erfolgreich verbunden (DPAPI-verschlüsselt gespeichert).";
+        return true;
+    }
+
+    private bool CompleteManualOAuthPkceFlow(string providerName, string rawCallbackUrl, out string statusMessage)
+    {
+        statusMessage = "";
+        PendingOAuthSession session = null;
+        lock (StateLock)
+        {
+            PendingOAuthSessions.TryGetValue(providerName ?? "", out session);
+        }
+
+        if (session == null || (GetUtcNow() - session.CreatedUtc) > TimeSpan.FromMinutes(10))
+        {
+            statusMessage = "Keine aktive " + providerName + "-Login-Sitzung (oder abgelaufen). Bitte zuerst auf Verbinden klicken.";
+            return false;
+        }
+
+        if (!TryParseOAuthCallbackUrl(rawCallbackUrl, out string code, out string returnedState, out string err))
+        {
+            statusMessage = "Ungültige Callback-URL. Bitte die komplette URL aus der Browser-Adresszeile einfügen.";
+            return false;
+        }
+
+        try
+        {
+            return ExchangeOAuthCodeForToken(session, code, returnedState, err, out statusMessage);
+        }
+        catch (Exception ex)
+        {
+            statusMessage = providerName + " OAuth-Fehler: " + SanitizeLogText(ex.Message);
+            return false;
+        }
+    }
+
     private bool StartOAuthPkceFlow(
         string providerName,
         string clientId,
@@ -2088,8 +2251,10 @@ public class CPHInline
         string scopes,
         string secretFileName,
         int callbackPort,
+        out bool needsManualCallback,
         out string statusMessage)
     {
+        needsManualCallback = false;
         statusMessage = "";
         if (string.IsNullOrWhiteSpace(clientId))
         {
@@ -2102,6 +2267,21 @@ public class CPHInline
         string verifier = GeneratePkceVerifier();
         string challenge = ComputePkceChallenge(verifier);
 
+        var session = new PendingOAuthSession
+        {
+            ProviderName = providerName,
+            ClientId = clientId,
+            TokenEndpoint = tokenEndpoint,
+            TokenAllowedHost = tokenAllowedHost,
+            Scopes = scopes,
+            SecretFileName = secretFileName,
+            RedirectUri = redirectUri,
+            State = state,
+            Verifier = verifier,
+            CreatedUtc = GetUtcNow()
+        };
+        lock (StateLock) { PendingOAuthSessions[providerName] = session; }
+
         string authUrl = authorizeEndpoint +
             "?response_type=code" +
             "&client_id=" + Uri.EscapeDataString(clientId) +
@@ -2112,18 +2292,49 @@ public class CPHInline
             "&code_challenge=" + Uri.EscapeDataString(challenge);
 
         HttpListener listener = null;
+        bool listenerStarted = false;
         try
         {
             listener = new HttpListener();
             listener.Prefixes.Add("http://127.0.0.1:" + callbackPort.ToString(CultureInfo.InvariantCulture) + "/");
             listener.Start();
+            listenerStarted = true;
+        }
+        catch (Exception ex)
+        {
+            CPH.LogWarn($"{LogTag} {providerName} local HttpListener unavailable ({SanitizeLogText(ex.Message)}); falling back to manual callback paste.");
+            if (listener != null)
+            {
+                try { listener.Close(); } catch { }
+                listener = null;
+            }
+        }
 
+        if (!listenerStarted)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = authUrl, UseShellExecute = true });
+                needsManualCallback = true;
+                statusMessage = "Port-Listener blockiert — nach Browser-Login die komplette URL aus der Adresszeile unten einfügen.";
+                return false;
+            }
+            catch (Exception ex)
+            {
+                statusMessage = providerName + " Browser-Start fehlgeschlagen: " + SanitizeLogText(ex.Message);
+                return false;
+            }
+        }
+
+        try
+        {
             Process.Start(new ProcessStartInfo { FileName = authUrl, UseShellExecute = true });
 
             IAsyncResult asyncCtx = listener.BeginGetContext(null, null);
             if (!asyncCtx.AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(120)))
             {
-                statusMessage = "Zeitüberschreitung beim " + providerName + "-Login (120s).";
+                needsManualCallback = true;
+                statusMessage = "Zeitüberschreitung (120s) — alternativ kannst du die Browser-Callback-URL unten manuell einfügen.";
                 return false;
             }
 
@@ -2141,56 +2352,7 @@ public class CPHInline
             ctx.Response.OutputStream.Write(htmlBytes, 0, htmlBytes.Length);
             ctx.Response.OutputStream.Close();
 
-            if (!string.IsNullOrEmpty(err) || string.IsNullOrEmpty(code) || !string.Equals(state, returnedState, StringComparison.Ordinal))
-            {
-                statusMessage = providerName + "-Autorisierung fehlgeschlagen oder State ungültig.";
-                return false;
-            }
-
-            string formBody = "grant_type=authorization_code" +
-                "&code=" + Uri.EscapeDataString(code) +
-                "&redirect_uri=" + Uri.EscapeDataString(redirectUri) +
-                "&client_id=" + Uri.EscapeDataString(clientId) +
-                "&code_verifier=" + Uri.EscapeDataString(verifier);
-
-            string tokenJson = HttpSendBounded(
-                tokenEndpoint, "POST", new string[] { tokenAllowedHost }, null,
-                "application/x-www-form-urlencoded", formBody, "application/json",
-                ProviderHttpTimeoutMs, MaxProviderJsonBytes, out int sc);
-
-            if (sc < 200 || sc >= 300 || string.IsNullOrWhiteSpace(tokenJson))
-            {
-                statusMessage = providerName + " Token-Austausch fehlgeschlagen (HTTP " + sc + ").";
-                return false;
-            }
-
-            JObject obj = JObject.Parse(tokenJson);
-            string access = obj["access_token"] != null ? obj["access_token"].ToString() : "";
-            string refresh = obj["refresh_token"] != null ? obj["refresh_token"].ToString() : "";
-            int expiresIn = obj["expires_in"] != null ? obj["expires_in"].Value<int>() : 3600;
-            if (string.IsNullOrEmpty(access))
-            {
-                statusMessage = providerName + " lieferte kein Access-Token.";
-                return false;
-            }
-
-            var tokenData = new OAuthTokenData
-            {
-                ClientId = clientId,
-                AccessToken = access,
-                RefreshToken = refresh,
-                Scope = scopes,
-                ExpiresAtUtc = GetUtcNow().AddSeconds(expiresIn).ToString("o", CultureInfo.InvariantCulture)
-            };
-
-            if (!SaveOAuthToken(secretFileName, tokenData))
-            {
-                statusMessage = "DPAPI-Verschlüsselung fehlgeschlagen — Token nicht gespeichert.";
-                return false;
-            }
-
-            statusMessage = providerName + " erfolgreich verbunden (DPAPI-verschlüsselt gespeichert).";
-            return true;
+            return ExchangeOAuthCodeForToken(session, code, returnedState, err, out statusMessage);
         }
         catch (Exception ex)
         {
@@ -5025,6 +5187,19 @@ while ($true) {
                                 <Button x:Name=""BtnSpotifyDisconnect"" Content=""Trennen"" Style=""{StaticResource DangerButton}"" Margin=""0,0,8,4""/>
                                 <Button x:Name=""BtnSpotifyLoadDevices"" Content=""Geräte laden"" Style=""{StaticResource DarkButton}"" Margin=""0,0,0,4""/>
                             </WrapPanel>
+                            <Border x:Name=""PnlSpotifyManualCallback"" Visibility=""Collapsed"" Background=""#17171E"" BorderBrush=""#F59E0B"" BorderThickness=""1"" CornerRadius=""6"" Padding=""8"" Margin=""0,0,0,10"">
+                                <StackPanel>
+                                    <TextBlock Text=""Manueller Callback-Fallback (ohne lokalen Port): Nach Browser-Login die URL aus der Adresszeile hier einfügen:"" Style=""{StaticResource MutedHint}"" Foreground=""#FCD34D"" Margin=""0,0,0,6""/>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width=""*""/>
+                                            <ColumnDefinition Width=""Auto""/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name=""TxtSpotifyManualCallback"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}""/>
+                                        <Button x:Name=""BtnSpotifyCompleteManual"" Grid.Column=""1"" Content=""&#10004; Abschließen"" Style=""{StaticResource GreenButton}"" Margin=""6,0,0,0""/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
                             <TextBlock Text=""Bevorzugtes Spotify-Gerät (optional)"" Style=""{StaticResource FieldLabel}""/>
                             <ComboBox x:Name=""CmbSpotifyDevice"" Style=""{StaticResource DarkComboBox}""/>
                         </StackPanel>
@@ -5056,6 +5231,19 @@ while ($true) {
                                 <Button x:Name=""BtnTidalConnect"" Content=""&#128279; Mit Tidal verbinden"" Style=""{StaticResource GreenButton}"" Margin=""0,0,8,4""/>
                                 <Button x:Name=""BtnTidalDisconnect"" Content=""Trennen"" Style=""{StaticResource DangerButton}"" Margin=""0,0,0,4""/>
                             </WrapPanel>
+                            <Border x:Name=""PnlTidalManualCallback"" Visibility=""Collapsed"" Background=""#17171E"" BorderBrush=""#F59E0B"" BorderThickness=""1"" CornerRadius=""6"" Padding=""8"" Margin=""0,0,0,12"">
+                                <StackPanel>
+                                    <TextBlock Text=""Manueller Callback-Fallback (ohne lokalen Port): Nach Browser-Login die URL aus der Adresszeile hier einfügen:"" Style=""{StaticResource MutedHint}"" Foreground=""#FCD34D"" Margin=""0,0,0,6""/>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width=""*""/>
+                                            <ColumnDefinition Width=""Auto""/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name=""TxtTidalManualCallback"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}""/>
+                                        <Button x:Name=""BtnTidalCompleteManual"" Grid.Column=""1"" Content=""&#10004; Abschließen"" Style=""{StaticResource GreenButton}"" Margin=""6,0,0,0""/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
                             <CheckBox x:Name=""ChkYouTubeEnabled"" Content=""YouTube / YouTube Music aktivieren"" Style=""{StaticResource DarkCheckBox}""/>
                             <TextBlock Text=""YouTube Data API v3 Key (DPAPI-verschlüsselt, optional — Links gehen auch ohne Key per oEmbed)"" Style=""{StaticResource FieldLabel}"" Margin=""0,4,0,4""/>
                             <PasswordBox x:Name=""PwdYouTubeKey"" Style=""{StaticResource DarkPasswordBox}"" Margin=""0,0,0,6""/>
@@ -5377,6 +5565,9 @@ while ($true) {
         var btnSpotifyConnect = (Button)win.FindName("BtnSpotifyConnect");
         var btnSpotifyDisconnect = (Button)win.FindName("BtnSpotifyDisconnect");
         var btnSpotifyLoadDevices = (Button)win.FindName("BtnSpotifyLoadDevices");
+        var pnlSpotifyManualCallback = (Border)win.FindName("PnlSpotifyManualCallback");
+        var txtSpotifyManualCallback = (TextBox)win.FindName("TxtSpotifyManualCallback");
+        var btnSpotifyCompleteManual = (Button)win.FindName("BtnSpotifyCompleteManual");
         var btnOpenSpotifyPortal = (Button)win.FindName("BtnOpenSpotifyPortal");
         var btnCopySpotifyRedirect = (Button)win.FindName("BtnCopySpotifyRedirect");
         var txtSpotifyRedirectPreview = (TextBlock)win.FindName("TxtSpotifyRedirectPreview");
@@ -5389,6 +5580,9 @@ while ($true) {
         var txtTidalAuthStatus = (TextBlock)win.FindName("TxtTidalAuthStatus");
         var btnTidalConnect = (Button)win.FindName("BtnTidalConnect");
         var btnTidalDisconnect = (Button)win.FindName("BtnTidalDisconnect");
+        var pnlTidalManualCallback = (Border)win.FindName("PnlTidalManualCallback");
+        var txtTidalManualCallback = (TextBox)win.FindName("TxtTidalManualCallback");
+        var btnTidalCompleteManual = (Button)win.FindName("BtnTidalCompleteManual");
         var btnOpenTidalPortal = (Button)win.FindName("BtnOpenTidalPortal");
         var btnCopyTidalRedirect = (Button)win.FindName("BtnCopyTidalRedirect");
         var txtTidalRedirectPreview = (TextBlock)win.FindName("TxtTidalRedirectPreview");
@@ -5982,15 +6176,48 @@ while ($true) {
                     "https://accounts.spotify.com/api/token",
                     "accounts.spotify.com",
                     "user-read-currently-playing user-read-playback-state user-modify-playback-state",
-                    SpotifyAuthFileName, port, out string msg);
+                    SpotifyAuthFileName, port, out bool needsManual, out string msg);
                 if (isWindowClosed) return;
-                try { win.Dispatcher.Invoke((Action)delegate { txtSpotifyAuthStatus.Text = "Status: " + msg; }); } catch { }
+                try
+                {
+                    win.Dispatcher.Invoke((Action)delegate
+                    {
+                        txtSpotifyAuthStatus.Text = "Status: " + msg;
+                        if (needsManual) pnlSpotifyManualCallback.Visibility = Visibility.Visible;
+                        else if (ok) pnlSpotifyManualCallback.Visibility = Visibility.Collapsed;
+                    });
+                }
+                catch { }
+            });
+        };
+        btnSpotifyCompleteManual.Click += delegate
+        {
+            string rawCb = txtSpotifyManualCallback.Text ?? "";
+            txtSpotifyAuthStatus.Text = "Status: Prüfe Callback-URL...";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool ok = CompleteManualOAuthPkceFlow("Spotify", rawCb, out string msg);
+                if (isWindowClosed) return;
+                try
+                {
+                    win.Dispatcher.Invoke((Action)delegate
+                    {
+                        txtSpotifyAuthStatus.Text = "Status: " + msg;
+                        if (ok)
+                        {
+                            txtSpotifyManualCallback.Text = "";
+                            pnlSpotifyManualCallback.Visibility = Visibility.Collapsed;
+                        }
+                    });
+                }
+                catch { }
             });
         };
         btnSpotifyDisconnect.Click += delegate
         {
             SaveOAuthToken(SpotifyAuthFileName, null);
             txtSpotifyAuthStatus.Text = "Status: Getrennt";
+            pnlSpotifyManualCallback.Visibility = Visibility.Collapsed;
         };
         btnSpotifyLoadDevices.Click += delegate
         {
@@ -6028,15 +6255,48 @@ while ($true) {
                     "https://auth.tidal.com/v1/oauth2/token",
                     "auth.tidal.com",
                     "user.read search.read playlists.read",
-                    TidalAuthFileName, port, out string msg);
+                    TidalAuthFileName, port, out bool needsManual, out string msg);
                 if (isWindowClosed) return;
-                try { win.Dispatcher.Invoke((Action)delegate { txtTidalAuthStatus.Text = "Status: " + msg; }); } catch { }
+                try
+                {
+                    win.Dispatcher.Invoke((Action)delegate
+                    {
+                        txtTidalAuthStatus.Text = "Status: " + msg;
+                        if (needsManual) pnlTidalManualCallback.Visibility = Visibility.Visible;
+                        else if (ok) pnlTidalManualCallback.Visibility = Visibility.Collapsed;
+                    });
+                }
+                catch { }
+            });
+        };
+        btnTidalCompleteManual.Click += delegate
+        {
+            string rawCb = txtTidalManualCallback.Text ?? "";
+            txtTidalAuthStatus.Text = "Status: Prüfe Callback-URL...";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool ok = CompleteManualOAuthPkceFlow("Tidal", rawCb, out string msg);
+                if (isWindowClosed) return;
+                try
+                {
+                    win.Dispatcher.Invoke((Action)delegate
+                    {
+                        txtTidalAuthStatus.Text = "Status: " + msg;
+                        if (ok)
+                        {
+                            txtTidalManualCallback.Text = "";
+                            pnlTidalManualCallback.Visibility = Visibility.Collapsed;
+                        }
+                    });
+                }
+                catch { }
             });
         };
         btnTidalDisconnect.Click += delegate
         {
             SaveOAuthToken(TidalAuthFileName, null);
             txtTidalAuthStatus.Text = "Status: Getrennt";
+            pnlTidalManualCallback.Visibility = Visibility.Collapsed;
         };
         btnSaveYouTubeKey.Click += delegate
         {

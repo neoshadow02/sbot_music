@@ -131,6 +131,10 @@ public static class Program
             Assert(!CPHInline.TryNormalizeSafePlaybackDeepLink("spotify:track:4cOdK2wGLETKBW3PvgPWqT\" --flag", out _), "Block quote/argument injection in spotify: deep-link");
             Assert(!CPHInline.TryNormalizeSafePlaybackDeepLink("tidal://track/12345;calc.exe", out _), "Block trailing payload in tidal:// deep-link");
 
+            Assert(CPHInline.TryParseOAuthCallbackUrl("http://127.0.0.1:27182/callback?code=abc123&state=xyz789", out string cbCode, out string cbState, out string cbErr) && cbCode == "abc123" && cbState == "xyz789" && string.IsNullOrEmpty(cbErr), "Parse full OAuth manual callback URL");
+            Assert(CPHInline.TryParseOAuthCallbackUrl("?code=tid_99&state=st_42#frag", out string cbCode2, out string cbState2, out _) && cbCode2 == "tid_99" && cbState2 == "st_42", "Parse query-only OAuth manual callback");
+            Assert(!CPHInline.TryParseOAuthCallbackUrl("http://127.0.0.1:27182/callback", out _, out _, out _), "Reject OAuth callback without code or error");
+
             // 2. ISO-8601 Duration Parser
             Assert(CPHInline.ParseIso8601DurationMs("PT3M45S") == 225000, "ISO-8601 Duration PT3M45S == 225000ms");
             Assert(CPHInline.FormatDurationMs(225000) == "3:45", "FormatDurationMs 225000 == 3:45");
