@@ -450,6 +450,69 @@ public class CPHInline
     private static bool SmtcBridgeRunning = false;
     private static string SmtcBridgeLastError = "";
 
+    private const int BackgroundSyncIntervalMs = 2000;
+    private static System.Threading.Timer BackgroundSyncTimer;
+    private static int BackgroundSyncInFlight = 0;
+    private static volatile bool IsDisposing = false;
+
+    public void Init()
+    {
+        try
+        {
+            IsDisposing = false;
+            lock (StateLock)
+            {
+                if (BackgroundSyncTimer != null)
+                {
+                    try { BackgroundSyncTimer.Dispose(); } catch { }
+                    BackgroundSyncTimer = null;
+                }
+                BackgroundSyncTimer = new System.Threading.Timer(OnBackgroundSyncTimerTick, null, 1000, BackgroundSyncIntervalMs);
+            }
+        }
+        catch (Exception ex)
+        {
+            CPH.LogWarn($"{LogTag} Init background sync timer error: {SanitizeLogText(ex.Message)}");
+        }
+    }
+
+    public void Dispose()
+    {
+        IsDisposing = true;
+        try
+        {
+            lock (StateLock)
+            {
+                if (BackgroundSyncTimer != null)
+                {
+                    try { BackgroundSyncTimer.Dispose(); } catch { }
+                    BackgroundSyncTimer = null;
+                }
+            }
+            StopSmtcBridge();
+        }
+        catch { }
+    }
+
+    private void OnBackgroundSyncTimerTick(object state)
+    {
+        if (IsDisposing) return;
+        if (Interlocked.CompareExchange(ref BackgroundSyncInFlight, 1, 0) != 0)
+            return;
+        try
+        {
+            SyncNowPlayingTick();
+        }
+        catch (Exception ex)
+        {
+            LogDebug("BackgroundSyncTimer error: " + ex.Message);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref BackgroundSyncInFlight, 0);
+        }
+    }
+
     public bool Execute()
     {
         try
