@@ -1478,9 +1478,35 @@ public class CPHInline
         return false;
     }
 
+    private static string StripInvisibleChatChars(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return "";
+        var sb = new StringBuilder(value.Length);
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (char.IsHighSurrogate(c) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+            {
+                int cp = char.ConvertToUtf32(c, value[i + 1]);
+                if (cp >= 0xE0000 && cp <= 0xE007F)
+                {
+                    i++;
+                    continue;
+                }
+                sb.Append(c);
+                sb.Append(value[++i]);
+                continue;
+            }
+            if (char.IsControl(c) || c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\uFEFF' || c == '\u034F')
+                continue;
+            sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
     public static ParsedMusicLink ParseMusicInput(string rawInput)
     {
-        string input = StripControlChars(rawInput ?? "").Trim();
+        string input = StripInvisibleChatChars(rawInput ?? "").Trim();
         var result = new ParsedMusicLink
         {
             Provider = "search",
@@ -1491,8 +1517,16 @@ public class CPHInline
         if (string.IsNullOrEmpty(input))
             return result;
 
+        // Extract leading token when input starts with a URL/scheme (handles trailing chat text or 7TV/BTTV suffixes)
+        int firstWs = -1;
+        for (int i = 0; i < input.Length; i++)
+        {
+            if (char.IsWhiteSpace(input[i])) { firstWs = i; break; }
+        }
+        string leadingToken = firstWs > 0 ? input.Substring(0, firstWs) : input;
+
         // 1. Native deep-link schemes (strictly anchored)
-        Match mSpUri = SpotifyUriRegex.Match(input);
+        Match mSpUri = SpotifyUriRegex.Match(leadingToken);
         if (mSpUri.Success)
         {
             result.Provider = "spotify";
@@ -1501,7 +1535,7 @@ public class CPHInline
             return result;
         }
 
-        Match mTiUri = TidalUriRegex.Match(input);
+        Match mTiUri = TidalUriRegex.Match(leadingToken);
         if (mTiUri.Success)
         {
             result.Provider = "tidal";
@@ -1511,12 +1545,13 @@ public class CPHInline
         }
 
         // 2. Any input that looks like a URL/scheme must pass strict HTTPS + host allowlist validation
-        bool looksLikeUrl = input.IndexOf("://", StringComparison.Ordinal) >= 0 ||
-                            SchemePrefixRegex.IsMatch(input);
+        bool looksLikeUrl = leadingToken.IndexOf("://", StringComparison.Ordinal) >= 0 ||
+                            SchemePrefixRegex.IsMatch(leadingToken) ||
+                            input.IndexOf("://", StringComparison.Ordinal) >= 0;
         if (looksLikeUrl)
         {
-            if (input.Length > 512 || ContainsUnsafeUriChars(input) ||
-                !Uri.TryCreate(input, UriKind.Absolute, out Uri uri) ||
+            if (leadingToken.Length > 512 || ContainsUnsafeUriChars(leadingToken) ||
+                !Uri.TryCreate(leadingToken, UriKind.Absolute, out Uri uri) ||
                 !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ||
                 !uri.IsDefaultPort ||
                 !string.IsNullOrEmpty(uri.UserInfo))
