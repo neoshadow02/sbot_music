@@ -158,6 +158,9 @@ public class CPHInline
         public bool QueueEnabled { get; set; }
         public string TargetPlayerMode { get; set; } // "auto", "spotify", "smtc"
         public bool CrossResolveToSpotify { get; set; }
+        public bool UseOdesliCrossResolve { get; set; }
+        public bool RejectUnresolvedSpotifyFallback { get; set; }
+        public string SpotifyMatchStrictness { get; set; } // "balanced" (0.55), "strict" (0.70)
         public bool AutoAdvanceQueue { get; set; }
         public bool OpenDeepLinkOnSmtcAdvance { get; set; }
         public int MaxQueueSize { get; set; }
@@ -186,6 +189,7 @@ public class CPHInline
         public bool SpotifyEnabled { get; set; }
         public string SpotifyClientId { get; set; }
         public string SpotifyPreferredDeviceId { get; set; }
+        public string SpotifyPreferredDeviceName { get; set; }
         public bool TidalEnabled { get; set; }
         public string TidalClientId { get; set; }
         public bool YouTubeEnabled { get; set; }
@@ -208,6 +212,9 @@ public class CPHInline
             QueueEnabled = true;
             TargetPlayerMode = "auto";
             CrossResolveToSpotify = true;
+            UseOdesliCrossResolve = true;
+            RejectUnresolvedSpotifyFallback = false;
+            SpotifyMatchStrictness = "balanced";
             AutoAdvanceQueue = true;
             OpenDeepLinkOnSmtcAdvance = false;
             MaxQueueSize = 25;
@@ -234,6 +241,7 @@ public class CPHInline
             SpotifyEnabled = true;
             SpotifyClientId = "";
             SpotifyPreferredDeviceId = "";
+            SpotifyPreferredDeviceName = "";
             TidalEnabled = true;
             TidalClientId = "";
             YouTubeEnabled = true;
@@ -263,6 +271,9 @@ public class CPHInline
                 QueueEnabled = QueueEnabled,
                 TargetPlayerMode = TargetPlayerMode,
                 CrossResolveToSpotify = CrossResolveToSpotify,
+                UseOdesliCrossResolve = UseOdesliCrossResolve,
+                RejectUnresolvedSpotifyFallback = RejectUnresolvedSpotifyFallback,
+                SpotifyMatchStrictness = SpotifyMatchStrictness,
                 AutoAdvanceQueue = AutoAdvanceQueue,
                 OpenDeepLinkOnSmtcAdvance = OpenDeepLinkOnSmtcAdvance,
                 MaxQueueSize = MaxQueueSize,
@@ -289,6 +300,7 @@ public class CPHInline
                 SpotifyEnabled = SpotifyEnabled,
                 SpotifyClientId = SpotifyClientId ?? "",
                 SpotifyPreferredDeviceId = SpotifyPreferredDeviceId ?? "",
+                SpotifyPreferredDeviceName = SpotifyPreferredDeviceName ?? "",
                 TidalEnabled = TidalEnabled,
                 TidalClientId = TidalClientId ?? "",
                 YouTubeEnabled = YouTubeEnabled,
@@ -316,7 +328,8 @@ public class CPHInline
     public class MusicTrack
     {
         public string TrackId { get; set; }
-        public string Provider { get; set; } // "spotify", "tidal", "youtube", "amazon", "smtc"
+        public string Provider { get; set; } // "spotify", "tidal", "youtube", "amazon", "apple", "smtc"
+        public string SourceProvider { get; set; } // original provider before cross-resolve (e.g. "youtube")
         public string Title { get; set; }
         public string Artist { get; set; }
         public string Album { get; set; }
@@ -331,6 +344,17 @@ public class CPHInline
             if (string.IsNullOrWhiteSpace(Artist))
                 return Title ?? "(Unbekannt)";
             return (Artist ?? "").Trim() + " — " + (Title ?? "").Trim();
+        }
+
+        public string GetProviderTag()
+        {
+            string main = (Provider ?? "music").ToUpperInvariant();
+            if (!string.IsNullOrWhiteSpace(SourceProvider) &&
+                !string.Equals(SourceProvider, Provider, StringComparison.OrdinalIgnoreCase))
+            {
+                return main + " \u2190 " + SourceProvider.ToUpperInvariant();
+            }
+            return main;
         }
     }
 
@@ -808,6 +832,13 @@ public class CPHInline
         return "auto";
     }
 
+    public static string NormalizeSpotifyMatchStrictness(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "balanced";
+        string s = raw.Trim().ToLowerInvariant();
+        return s == "strict" ? "strict" : "balanced";
+    }
+
     private PluginSettings NormalizeSettings(PluginSettings raw)
     {
         PluginSettings s = raw != null ? raw.Clone() : new PluginSettings();
@@ -817,6 +848,7 @@ public class CPHInline
             s.CustomMessages = new Dictionary<string, string>(StringComparer.Ordinal);
 
         s.TargetPlayerMode = NormalizeTargetPlayerMode(s.TargetPlayerMode);
+        s.SpotifyMatchStrictness = NormalizeSpotifyMatchStrictness(s.SpotifyMatchStrictness);
         s.MaxQueueSize = ClampInt(s.MaxQueueSize, 1, 200);
         s.MaxRequestsPerUser = ClampInt(s.MaxRequestsPerUser, 1, 50);
         s.MaxTrackDurationSec = ClampInt(s.MaxTrackDurationSec, 30, 3600);
@@ -835,6 +867,7 @@ public class CPHInline
 
         s.SpotifyClientId = StripControlChars(s.SpotifyClientId ?? "").Trim();
         s.SpotifyPreferredDeviceId = StripControlChars(s.SpotifyPreferredDeviceId ?? "").Trim();
+        s.SpotifyPreferredDeviceName = StripControlChars(s.SpotifyPreferredDeviceName ?? "").Trim();
         s.TidalClientId = StripControlChars(s.TidalClientId ?? "").Trim();
         s.BlacklistWordsCsv = StripControlChars(s.BlacklistWordsCsv ?? "").Trim();
         s.BlacklistArtistsCsv = StripControlChars(s.BlacklistArtistsCsv ?? "").Trim();
@@ -2692,13 +2725,15 @@ public class CPHInline
         return null;
     }
 
-    private MusicTrack SearchSpotifyTrack(string query, PluginSettings settings)
+    private List<MusicTrack> SearchSpotifyCandidates(string query, PluginSettings settings, int limit)
     {
+        List<MusicTrack> results = new List<MusicTrack>();
         string token = GetSpotifyToken(settings);
-        if (string.IsNullOrEmpty(token) || string.IsNullOrWhiteSpace(query)) return null;
+        if (string.IsNullOrEmpty(token) || string.IsNullOrWhiteSpace(query)) return results;
+        int clamped = ClampInt(limit, 1, 10);
         try
         {
-            string url = "https://api.spotify.com/v1/search?type=track&limit=1&q=" + Uri.EscapeDataString(query.Trim());
+            string url = "https://api.spotify.com/v1/search?type=track&limit=" + clamped + "&q=" + Uri.EscapeDataString(query.Trim());
             string json = HttpSendBounded(
                 url, "GET", new string[] { "api.spotify.com" }, token, null, null, "application/json",
                 ProviderHttpTimeoutMs, MaxProviderJsonBytes, out int sc);
@@ -2706,12 +2741,24 @@ public class CPHInline
             {
                 JObject root = JObject.Parse(json);
                 JArray items = root["tracks"]?["items"] as JArray;
-                if (items != null && items.Count > 0)
-                    return ParseSpotifyTrackObject(items[0] as JObject);
+                if (items != null)
+                {
+                    foreach (JToken tok in items)
+                    {
+                        MusicTrack t = ParseSpotifyTrackObject(tok as JObject);
+                        if (t != null) results.Add(t);
+                    }
+                }
             }
         }
         catch (Exception ex) { LogDebug("Spotify Search error: " + ex.Message); }
-        return null;
+        return results;
+    }
+
+    private MusicTrack SearchSpotifyTrack(string query, PluginSettings settings)
+    {
+        List<MusicTrack> list = SearchSpotifyCandidates(query, settings, 1);
+        return list.Count > 0 ? list[0] : null;
     }
 
     private NowPlayingState GetSpotifyCurrentlyPlaying(PluginSettings settings)
@@ -3030,9 +3077,276 @@ public class CPHInline
         return null;
     }
 
-    // --- UNIVERSAL RESOLVER & CROSS-RESOLUTION ---
-    private MusicTrack ResolveMusicTrack(string rawInput, PluginSettings settings)
+    // --- CROSS-PROVIDER RESOLUTION: SONGLINK/ODESLI + NORMALIZATION + VERIFIED SCORING ---
+    public class OdesliLookupResult
     {
+        public string SpotifyTrackId { get; set; }
+        public string Title { get; set; }
+        public string Artist { get; set; }
+        public string CoverUrl { get; set; }
+    }
+
+    private const int MaxOdesliCacheEntries = 200;
+    private static readonly Dictionary<string, OdesliLookupResult> OdesliCache =
+        new Dictionary<string, OdesliLookupResult>(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly Regex TitleNoiseParenRegex = new Regex(
+        @"[\(\[\{]\s*(?:official(?:\s+music|\s+lyric|\s+audio|\s+visualizer)?\s*(?:video|audio|mv|hd|4k)?|music\s+video|lyric(?:s)?\s*video|visualizer|audio|hd|4k|hq|explicit|clean|full\s+song|prod\.?\s+by[^)\]}]*)\s*[\)\]\}]",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+
+    private static readonly Regex TitleNoisePipeSuffixRegex = new Regex(
+        @"\s*\|\s*(?:official|music\s+video|lyric|audio|hd|4k).*$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+
+    private static readonly Regex ChannelSuffixNoiseRegex = new Regex(
+        @"(?:\s*-\s*topic|\s+vevo|\s+official)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+
+    private static readonly Regex ArtistTitleSplitRegex = new Regex(
+        @"^(.+?)\s+[\-\u2013\u2014]\s+(.+)$",
+        RegexOptions.Compiled, RegexTimeout);
+
+    private static readonly HashSet<string> ScoringStopWords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "feat", "ft", "featuring", "with", "official", "video", "music", "audio",
+        "lyric", "lyrics", "visualizer", "hd", "4k", "hq", "prod", "by", "the", "a", "an", "and"
+    };
+
+    public static OdesliLookupResult ParseOdesliResponse(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            JObject root = JObject.Parse(json);
+            OdesliLookupResult res = new OdesliLookupResult();
+
+            // 1. Direct Spotify entity mapping
+            string spEntityKey = root["linksByPlatform"]?["spotify"]?["entityUniqueId"]?.ToString() ?? "";
+            if (!string.IsNullOrEmpty(spEntityKey))
+            {
+                int idx = spEntityKey.LastIndexOf("::", StringComparison.Ordinal);
+                if (idx >= 0 && idx + 2 < spEntityKey.Length)
+                {
+                    string id = spEntityKey.Substring(idx + 2).Trim();
+                    if (Regex.IsMatch(id, @"^[A-Za-z0-9]{22}$", RegexOptions.None, RegexTimeout))
+                        res.SpotifyTrackId = id;
+                }
+            }
+            if (string.IsNullOrEmpty(res.SpotifyTrackId))
+            {
+                string spUrl = root["linksByPlatform"]?["spotify"]?["url"]?.ToString() ?? "";
+                if (!string.IsNullOrEmpty(spUrl))
+                {
+                    ParsedMusicLink spParsed = ParseMusicInput(spUrl);
+                    if (spParsed.Provider == "spotify" && !string.IsNullOrEmpty(spParsed.TrackId))
+                        res.SpotifyTrackId = spParsed.TrackId;
+                }
+            }
+
+            // 2. Fallback metadata (especially useful for Amazon Music)
+            string primaryKey = root["entityUniqueId"]?.ToString() ?? "";
+            JObject entities = root["entitiesByUniqueId"] as JObject;
+            JObject entity = null;
+            if (entities != null)
+            {
+                if (!string.IsNullOrEmpty(primaryKey))
+                    entity = entities[primaryKey] as JObject;
+                if (entity == null && !string.IsNullOrEmpty(spEntityKey))
+                    entity = entities[spEntityKey] as JObject;
+            }
+            if (entity != null)
+            {
+                res.Title = StripControlChars(entity["title"]?.ToString() ?? "").Trim();
+                res.Artist = StripControlChars(entity["artistName"]?.ToString() ?? "").Trim();
+                res.CoverUrl = StripControlChars(entity["thumbnailUrl"]?.ToString() ?? "").Trim();
+            }
+
+            if (string.IsNullOrEmpty(res.SpotifyTrackId) && string.IsNullOrEmpty(res.Title))
+                return null;
+            return res;
+        }
+        catch { return null; }
+    }
+
+    private OdesliLookupResult TryLookupOdesli(string originalUrl)
+    {
+        if (string.IsNullOrWhiteSpace(originalUrl)) return null;
+        string cacheKey = originalUrl.Trim();
+        lock (StateLock)
+        {
+            if (OdesliCache.TryGetValue(cacheKey, out OdesliLookupResult cached))
+                return cached;
+        }
+
+        try
+        {
+            string url = "https://api.song.link/v1-alpha.1/links?url=" + Uri.EscapeDataString(cacheKey);
+            string json = HttpSendBounded(
+                url, "GET", new string[] { "api.song.link" }, null, null, null, "application/json",
+                4000, MaxProviderJsonBytes, out int sc);
+            if (sc >= 200 && sc < 300 && !string.IsNullOrWhiteSpace(json))
+            {
+                OdesliLookupResult parsed = ParseOdesliResponse(json);
+                if (parsed != null)
+                {
+                    lock (StateLock)
+                    {
+                        if (OdesliCache.Count >= MaxOdesliCacheEntries)
+                            OdesliCache.Clear();
+                        OdesliCache[cacheKey] = parsed;
+                    }
+                    return parsed;
+                }
+            }
+        }
+        catch (Exception ex) { LogDebug("Odesli lookup error: " + ex.Message); }
+        return null;
+    }
+
+    public static void NormalizeTrackForSearch(string rawArtist, string rawTitle, out string cleanArtist, out string cleanTitle)
+    {
+        string a = StripControlChars(rawArtist ?? "").Trim();
+        string t = StripControlChars(rawTitle ?? "").Trim();
+
+        a = ChannelSuffixNoiseRegex.Replace(a, "").Trim();
+        t = TitleNoisePipeSuffixRegex.Replace(t, "").Trim();
+        t = TitleNoiseParenRegex.Replace(t, " ").Trim();
+        t = Regex.Replace(t, @"\s{2,}", " ", RegexOptions.None, RegexTimeout).Trim();
+
+        // If title contains "Artist - Song", prefer that split over YouTube label/channel names (e.g. "STMPD RCRDS")
+        Match m = ArtistTitleSplitRegex.Match(t);
+        if (m.Success)
+        {
+            string left = m.Groups[1].Value.Trim();
+            string right = m.Groups[2].Value.Trim();
+            if (left.Length >= 2 && right.Length >= 2)
+            {
+                cleanArtist = left;
+                cleanTitle = right;
+                return;
+            }
+        }
+
+        cleanArtist = a;
+        cleanTitle = t;
+    }
+
+    private static HashSet<string> TokenizeForScore(string text)
+    {
+        HashSet<string> tokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(text)) return tokens;
+        string cleaned = TitleNoiseParenRegex.Replace(text, " ");
+        MatchCollection matches = Regex.Matches(cleaned.ToLowerInvariant(), @"[\p{L}\p{Nd}]+", RegexOptions.None, RegexTimeout);
+        foreach (Match m in matches)
+        {
+            string tok = m.Value;
+            if (tok.Length <= 1 && !char.IsDigit(tok[0])) continue;
+            if (ScoringStopWords.Contains(tok)) continue;
+            tokens.Add(tok);
+        }
+        return tokens;
+    }
+
+    private static double ComputeTokenOverlap(HashSet<string> expected, HashSet<string> actual)
+    {
+        if (expected == null || expected.Count == 0 || actual == null || actual.Count == 0)
+            return 0.0;
+        int hits = 0;
+        foreach (string tok in expected)
+        {
+            if (actual.Contains(tok)) hits++;
+        }
+        double recall = (double)hits / expected.Count;
+        double precision = (double)hits / actual.Count;
+        return (recall * 0.70) + (precision * 0.30);
+    }
+
+    public static double ScoreSpotifyCandidate(
+        string expectedArtist, string expectedTitle, string rawChannelArtist,
+        int expectedDurationMs, MusicTrack candidate)
+    {
+        if (candidate == null || string.IsNullOrWhiteSpace(candidate.Title))
+            return 0.0;
+
+        HashSet<string> expTitleToks = TokenizeForScore(expectedTitle);
+        HashSet<string> candTitleToks = TokenizeForScore(candidate.Title);
+        double titleScore = ComputeTokenOverlap(expTitleToks, candTitleToks);
+
+        HashSet<string> candArtistToks = TokenizeForScore(candidate.Artist);
+        double artistScore = ComputeTokenOverlap(TokenizeForScore(expectedArtist), candArtistToks);
+        if (!string.IsNullOrWhiteSpace(rawChannelArtist))
+        {
+            double chanScore = ComputeTokenOverlap(TokenizeForScore(rawChannelArtist), candArtistToks);
+            if (chanScore > artistScore) artistScore = chanScore;
+        }
+
+        // Prevent false positives when the title itself does not match
+        if (titleScore < 0.40)
+            return Math.Min(0.35, titleScore * 0.75 + artistScore * 0.15);
+
+        double durationScore = 0.0;
+        double weightSum = 0.55 + (string.IsNullOrWhiteSpace(expectedArtist) ? 0.0 : 0.35);
+        if (expectedDurationMs > 0 && candidate.DurationMs > 0)
+        {
+            int diffMs = Math.Abs(expectedDurationMs - candidate.DurationMs);
+            if (diffMs <= 15000) durationScore = 1.0;
+            else if (diffMs <= 45000) durationScore = 0.5;
+            else durationScore = 0.0;
+            weightSum += 0.10;
+        }
+
+        double raw = (titleScore * 0.55)
+            + (string.IsNullOrWhiteSpace(expectedArtist) ? 0.0 : artistScore * 0.35)
+            + (expectedDurationMs > 0 && candidate.DurationMs > 0 ? durationScore * 0.10 : 0.0);
+
+        return weightSum > 0.0 ? Math.Min(1.0, raw / weightSum) : 0.0;
+    }
+
+    private MusicTrack SearchSpotifyTrackVerified(MusicTrack source, PluginSettings settings, out double bestScore)
+    {
+        bestScore = 0.0;
+        if (source == null || string.IsNullOrWhiteSpace(source.Title)) return null;
+
+        NormalizeTrackForSearch(source.Artist, source.Title, out string cleanArtist, out string cleanTitle);
+        if (string.IsNullOrWhiteSpace(cleanTitle)) return null;
+
+        string query = string.IsNullOrWhiteSpace(cleanArtist)
+            ? cleanTitle
+            : cleanArtist + " " + cleanTitle;
+
+        List<MusicTrack> candidates = SearchSpotifyCandidates(query, settings, 5);
+        if (candidates.Count == 0 && !string.IsNullOrWhiteSpace(cleanArtist))
+            candidates = SearchSpotifyCandidates(cleanTitle, settings, 5);
+
+        double threshold = string.Equals(NormalizeSpotifyMatchStrictness(settings.SpotifyMatchStrictness), "strict", StringComparison.Ordinal)
+            ? 0.70
+            : 0.55;
+
+        MusicTrack best = null;
+        foreach (MusicTrack cand in candidates)
+        {
+            double sc = ScoreSpotifyCandidate(cleanArtist, cleanTitle, source.Artist, source.DurationMs, cand);
+            if (sc > bestScore)
+            {
+                bestScore = sc;
+                best = cand;
+            }
+        }
+
+        if (best != null && bestScore >= threshold)
+            return best;
+
+        LogDebug("Spotify verified search rejected best candidate '" +
+            (best != null ? best.GetDisplayLabel() : "none") + "' (score=" +
+            bestScore.ToString("0.00", CultureInfo.InvariantCulture) + " < " +
+            threshold.ToString("0.00", CultureInfo.InvariantCulture) + ") for query '" + SanitizeLogText(query) + "'");
+        return null;
+    }
+
+    // --- UNIVERSAL RESOLVER & CROSS-RESOLUTION ---
+    private MusicTrack ResolveMusicTrack(string rawInput, PluginSettings settings, out bool rejectedUnresolvedSpotify)
+    {
+        rejectedUnresolvedSpotify = false;
         ParsedMusicLink parsed = ParseMusicInput(rawInput);
         LogDebug("ResolveMusicTrack input='" + SanitizeLogText(rawInput ?? "") + "' (len=" + (rawInput != null ? rawInput.Length : 0) +
             ") -> provider=" + (parsed.Provider ?? "") + ", trackId=" + (parsed.TrackId ?? "") +
@@ -3044,6 +3358,30 @@ public class CPHInline
         }
         if (string.IsNullOrEmpty(parsed.Query) && string.IsNullOrEmpty(parsed.TrackId))
             return null;
+
+        bool isExternalLinkProvider = parsed.Provider == "youtube" || parsed.Provider == "tidal" ||
+                                      parsed.Provider == "apple" || parsed.Provider == "amazon";
+        OdesliLookupResult odesli = null;
+
+        // Stage 1: Songlink / Odesli exact 1:1 platform mapping to Spotify
+        if (isExternalLinkProvider &&
+            settings.CrossResolveToSpotify &&
+            settings.SpotifyEnabled &&
+            settings.UseOdesliCrossResolve &&
+            !string.IsNullOrEmpty(parsed.OriginalUrl))
+        {
+            odesli = TryLookupOdesli(parsed.OriginalUrl);
+            if (odesli != null && !string.IsNullOrEmpty(odesli.SpotifyTrackId))
+            {
+                MusicTrack exactSp = GetSpotifyTrackById(odesli.SpotifyTrackId, settings);
+                if (exactSp != null)
+                {
+                    exactSp.SourceProvider = parsed.Provider;
+                    LogDebug("Odesli exact cross-resolve [" + parsed.Provider + " -> spotify] track " + exactSp.TrackId);
+                    return exactSp;
+                }
+            }
+        }
 
         MusicTrack resolved = null;
         if (parsed.Provider == "spotify" && settings.SpotifyEnabled)
@@ -3071,8 +3409,9 @@ public class CPHInline
                 {
                     TrackId = parsed.TrackId,
                     Provider = "tidal",
-                    Title = "Tidal Track #" + parsed.TrackId,
-                    Artist = "Tidal",
+                    Title = (odesli != null && !string.IsNullOrWhiteSpace(odesli.Title)) ? odesli.Title : ("Tidal Track #" + parsed.TrackId),
+                    Artist = (odesli != null && !string.IsNullOrWhiteSpace(odesli.Artist)) ? odesli.Artist : "Tidal",
+                    CoverUrl = odesli != null ? (odesli.CoverUrl ?? "") : "",
                     Uri = "tidal://track/" + parsed.TrackId,
                     ExternalUrl = parsed.OriginalUrl
                 };
@@ -3084,12 +3423,16 @@ public class CPHInline
         }
         else if (parsed.Provider == "amazon" && settings.AmazonMusicEnabled)
         {
+            if (odesli == null && settings.UseOdesliCrossResolve && !string.IsNullOrEmpty(parsed.OriginalUrl))
+                odesli = TryLookupOdesli(parsed.OriginalUrl);
+
             resolved = new MusicTrack
             {
                 TrackId = parsed.TrackId,
                 Provider = "amazon",
-                Title = "Amazon Music Track (" + parsed.TrackId + ")",
-                Artist = "Amazon Music",
+                Title = (odesli != null && !string.IsNullOrWhiteSpace(odesli.Title)) ? odesli.Title : ("Amazon Music Track (" + parsed.TrackId + ")"),
+                Artist = (odesli != null && !string.IsNullOrWhiteSpace(odesli.Artist)) ? odesli.Artist : "Amazon Music",
+                CoverUrl = odesli != null ? (odesli.CoverUrl ?? "") : "",
                 Uri = parsed.OriginalUrl,
                 ExternalUrl = parsed.OriginalUrl
             };
@@ -3103,8 +3446,9 @@ public class CPHInline
                 {
                     TrackId = parsed.TrackId,
                     Provider = "apple",
-                    Title = "Apple Music Track #" + parsed.TrackId,
-                    Artist = "Apple Music",
+                    Title = (odesli != null && !string.IsNullOrWhiteSpace(odesli.Title)) ? odesli.Title : ("Apple Music Track #" + parsed.TrackId),
+                    Artist = (odesli != null && !string.IsNullOrWhiteSpace(odesli.Artist)) ? odesli.Artist : "Apple Music",
+                    CoverUrl = odesli != null ? (odesli.CoverUrl ?? "") : "",
                     Uri = parsed.OriginalUrl,
                     ExternalUrl = parsed.OriginalUrl
                 };
@@ -3119,23 +3463,35 @@ public class CPHInline
                 resolved = SearchYouTubeTrack(parsed.Query, settings);
         }
 
-        // Cross-Resolution: if track came from Tidal/YouTube and user wants Spotify Connect playback
+        // Stage 2 + 3: Verified Spotify Cross-Resolution (Normalized Title/Artist + Top-5 Confidence Scoring)
         if (resolved != null &&
             resolved.Provider != "spotify" &&
             settings.CrossResolveToSpotify &&
-            settings.SpotifyEnabled &&
-            !string.IsNullOrWhiteSpace(resolved.Title) &&
-            !resolved.Title.StartsWith("Tidal Track #", StringComparison.Ordinal) &&
-            !resolved.Title.StartsWith("Amazon Music Track", StringComparison.Ordinal))
+            settings.SpotifyEnabled)
         {
-            string searchQ = string.IsNullOrWhiteSpace(resolved.Artist)
-                ? resolved.Title
-                : resolved.Artist + " " + resolved.Title;
-            MusicTrack spMatch = SearchSpotifyTrack(searchQ, settings);
-            if (spMatch != null)
+            bool isPlaceholder = string.IsNullOrWhiteSpace(resolved.Title) ||
+                resolved.Title.StartsWith("Tidal Track #", StringComparison.Ordinal) ||
+                resolved.Title.StartsWith("Amazon Music Track", StringComparison.Ordinal) ||
+                resolved.Title.StartsWith("Apple Music Track #", StringComparison.Ordinal);
+
+            if (!isPlaceholder)
             {
-                LogDebug("Cross-resolved '" + resolved.GetDisplayLabel() + "' to Spotify track " + spMatch.TrackId);
-                return spMatch;
+                MusicTrack spMatch = SearchSpotifyTrackVerified(resolved, settings, out double score);
+                if (spMatch != null)
+                {
+                    spMatch.SourceProvider = resolved.Provider;
+                    LogDebug("Verified cross-resolve [" + resolved.Provider + " -> spotify] '" +
+                        resolved.GetDisplayLabel() + "' -> '" + spMatch.GetDisplayLabel() +
+                        "' (score=" + score.ToString("0.00", CultureInfo.InvariantCulture) + ")");
+                    return spMatch;
+                }
+            }
+
+            if (settings.RejectUnresolvedSpotifyFallback)
+            {
+                rejectedUnresolvedSpotify = true;
+                LogDebug("Rejected unresolved cross-provider track '" + resolved.GetDisplayLabel() + "' (RejectUnresolvedSpotifyFallback=true).");
+                return null;
             }
         }
 
@@ -3612,11 +3968,12 @@ while ($true) {
                 return true;
             }
 
-            MusicTrack track = ResolveMusicTrack(rawInput, settings);
+            MusicTrack track = ResolveMusicTrack(rawInput, settings, out bool rejectedUnresolvedSpotify);
             if (track == null)
             {
                 if (isReward && settings.AutoRefundFailedRewards) TryCancelTwitchRedemption();
-                SafeSendMessage(Msg("MsgTrackNotFound", lang).Replace("%user%", SanitizeUserName(userName)));
+                string notFoundKey = rejectedUnresolvedSpotify ? "MsgSpotifyMatchNotFound" : "MsgTrackNotFound";
+                SafeSendMessage(Msg(notFoundKey, lang).Replace("%user%", SanitizeUserName(userName)));
                 return true;
             }
 
@@ -3647,7 +4004,7 @@ while ($true) {
                 .Replace("%user%", SanitizeUserName(userName))
                 .Replace("%track%", track.GetDisplayLabel())
                 .Replace("%pos%", pos.ToString(CultureInfo.InvariantCulture))
-                .Replace("%provider%", (track.Provider ?? "music").ToUpperInvariant()));
+                .Replace("%provider%", track.GetProviderTag()));
         }
         catch (Exception ex)
         {
@@ -4016,6 +4373,7 @@ while ($true) {
         "MsgRequestUsage",
         "MsgRequestAdded",
         "MsgTrackNotFound",
+        "MsgSpotifyMatchNotFound",
         "MsgTrackTooLong",
         "MsgTrackDuplicate",
         "MsgTrackBlacklisted",
@@ -4134,6 +4492,7 @@ while ($true) {
             case "MsgRequestUsage": return "🎵 %user%, nutze: !sr <Songname oder Spotify/Tidal/YouTube/Amazon-Link>";
             case "MsgRequestAdded": return "🎵 %user% hat \"%track%\" [%provider%] auf Platz #%pos% in die Warteschlange eingereiht!";
             case "MsgTrackNotFound": return "⚠️ %user%, kein passender Song gefunden.";
+            case "MsgSpotifyMatchNotFound": return "⚠️ %user%, dieser Song konnte nicht eindeutig auf Spotify gefunden werden (Request abgelehnt).";
             case "MsgTrackTooLong": return "⏳ %user%, der Song ist zu lang (max. %maxDuration%).";
             case "MsgTrackDuplicate": return "🔁 %user%, dieser Song ist bereits in der Warteschlange oder läuft gerade!";
             case "MsgTrackBlacklisted": return "🚫 %user%, dieser Song oder Künstler steht auf der Blacklist.";
@@ -4179,6 +4538,7 @@ while ($true) {
             case "MsgRequestUsage": return "🎵 %user%, usage: !sr <song name or Spotify/Tidal/YouTube/Amazon link>";
             case "MsgRequestAdded": return "🎵 %user% added \"%track%\" [%provider%] to the queue at #%pos%!";
             case "MsgTrackNotFound": return "⚠️ %user%, no matching track found.";
+            case "MsgSpotifyMatchNotFound": return "⚠️ %user%, that track could not be reliably matched on Spotify (request rejected).";
             case "MsgTrackTooLong": return "⏳ %user%, that track is too long (max %maxDuration%).";
             case "MsgTrackDuplicate": return "🔁 %user%, that track is already queued or currently playing!";
             case "MsgTrackBlacklisted": return "🚫 %user%, that track or artist is blacklisted.";
@@ -5467,7 +5827,13 @@ while ($true) {
                         <StackPanel>
                             <TextBlock Text=""&#127911; SPOTIFY (OAUTH2 PKCE + CONNECT)"" Style=""{StaticResource SectionTitle}""/>
                             <CheckBox x:Name=""ChkSpotifyEnabled"" Content=""Spotify Web API &amp; Connect aktivieren"" Style=""{StaticResource DarkCheckBox}""/>
-                            <CheckBox x:Name=""ChkCrossResolveSpotify"" Content=""Tidal/YouTube-Requests automatisch auf Spotify auflösen"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,2,0,8""/>
+                            <CheckBox x:Name=""ChkCrossResolveSpotify"" Content=""YouTube / Tidal / Apple / Amazon automatisch auf Spotify auflösen"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,2,0,4""/>
+                            <CheckBox x:Name=""ChkRejectUnresolvedSpotify"" Content=""Requests ablehnen, wenn kein eindeutiger Spotify-Treffer gefunden wird"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,6""/>
+                            <TextBlock Text=""Spotify-Matching-Strenge (Fallback-Suche)"" Style=""{StaticResource FieldLabel}""/>
+                            <ComboBox x:Name=""CmbSpotifyMatchStrictness"" Style=""{StaticResource DarkComboBox}"" Margin=""0,0,0,8"">
+                                <ComboBoxItem Tag=""balanced"" Content=""Ausgewogen (0.55) — empfohlen""/>
+                                <ComboBoxItem Tag=""strict"" Content=""Streng (0.70) — nur sehr exakte Treffer""/>
+                            </ComboBox>
                             <TextBlock Text=""Spotify App Client-ID (DPAPI-verschlüsselt, kostenlos im Spotify Developer Dashboard erstellen)"" Style=""{StaticResource FieldLabel}""/>
                             <Grid Margin=""0,0,0,6"">
                                 <Grid.ColumnDefinitions>
@@ -5551,7 +5917,15 @@ while ($true) {
                             </Border>
                             <CheckBox x:Name=""ChkYouTubeEnabled"" Content=""YouTube / YouTube Music aktivieren"" Style=""{StaticResource DarkCheckBox}""/>
                             <TextBlock Text=""YouTube Data API v3 Key (DPAPI-verschlüsselt, optional — Links gehen auch ohne Key per oEmbed)"" Style=""{StaticResource FieldLabel}"" Margin=""0,4,0,4""/>
-                            <PasswordBox x:Name=""PwdYouTubeKey"" Style=""{StaticResource DarkPasswordBox}"" Margin=""0,0,0,6""/>
+                            <Grid Margin=""0,0,0,6"">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width=""*""/>
+                                    <ColumnDefinition Width=""Auto""/>
+                                </Grid.ColumnDefinitions>
+                                <PasswordBox x:Name=""PwdYouTubeKey"" Grid.Column=""0"" Style=""{StaticResource DarkPasswordBox}""/>
+                                <TextBox x:Name=""TxtYouTubeKey"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}"" Visibility=""Collapsed""/>
+                                <Button x:Name=""BtnToggleYouTubeKey"" Grid.Column=""1"" Content=""&#128065;"" ToolTip=""API-Key ein-/ausblenden"" Style=""{StaticResource DarkButton}"" Padding=""10,0"" Margin=""6,0,0,0"" MinWidth=""36""/>
+                            </Grid>
                             <WrapPanel>
                                 <Button x:Name=""BtnSaveYouTubeKey"" Content=""&#128274; YouTube API-Key speichern"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,4""/>
                                 <Button x:Name=""BtnOpenYouTubePortal"" Content=""&#127760; Google Cloud API-Keys öffnen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,0,4""/>
@@ -5864,6 +6238,8 @@ while ($true) {
         // Tab 2 Provider Controls
         var chkSpotifyEnabled = (CheckBox)win.FindName("ChkSpotifyEnabled");
         var chkCrossResolveSpotify = (CheckBox)win.FindName("ChkCrossResolveSpotify");
+        var chkRejectUnresolvedSpotify = (CheckBox)win.FindName("ChkRejectUnresolvedSpotify");
+        var cmbSpotifyMatchStrictness = (ComboBox)win.FindName("CmbSpotifyMatchStrictness");
         var pwdSpotifyClientId = (PasswordBox)win.FindName("PwdSpotifyClientId");
         var txtSpotifyClientId = (TextBox)win.FindName("TxtSpotifyClientId");
         var btnToggleSpotifyClientId = (Button)win.FindName("BtnToggleSpotifyClientId");
@@ -5894,6 +6270,8 @@ while ($true) {
         var txtTidalRedirectPreview = (TextBlock)win.FindName("TxtTidalRedirectPreview");
         var chkYouTubeEnabled = (CheckBox)win.FindName("ChkYouTubeEnabled");
         var pwdYouTubeKey = (PasswordBox)win.FindName("PwdYouTubeKey");
+        var txtYouTubeKey = (TextBox)win.FindName("TxtYouTubeKey");
+        var btnToggleYouTubeKey = (Button)win.FindName("BtnToggleYouTubeKey");
         var btnSaveYouTubeKey = (Button)win.FindName("BtnSaveYouTubeKey");
         var btnOpenYouTubePortal = (Button)win.FindName("BtnOpenYouTubePortal");
 
@@ -6131,14 +6509,44 @@ while ($true) {
 
             chkSpotifyEnabled.IsChecked = working.SpotifyEnabled;
             chkCrossResolveSpotify.IsChecked = working.CrossResolveToSpotify;
+            chkRejectUnresolvedSpotify.IsChecked = working.RejectUnresolvedSpotifyFallback;
+            string strictness = NormalizeSpotifyMatchStrictness(working.SpotifyMatchStrictness);
+            for (int si = 0; si < cmbSpotifyMatchStrictness.Items.Count; si++)
+            {
+                if (cmbSpotifyMatchStrictness.Items[si] is ComboBoxItem cbi &&
+                    string.Equals(cbi.Tag as string, strictness, StringComparison.OrdinalIgnoreCase))
+                {
+                    cmbSpotifyMatchStrictness.SelectedIndex = si;
+                    break;
+                }
+            }
             string spCid = GetSpotifyClientId();
             pwdSpotifyClientId.Password = spCid;
             txtSpotifyClientId.Text = spCid;
+
+            cmbSpotifyDevice.DisplayMemberPath = "Value";
+            cmbSpotifyDevice.Items.Clear();
+            cmbSpotifyDevice.Items.Add(new KeyValuePair<string, string>("", "(Aktives Gerät automatisch)"));
+            if (!string.IsNullOrWhiteSpace(working.SpotifyPreferredDeviceId))
+            {
+                string devLabel = !string.IsNullOrWhiteSpace(working.SpotifyPreferredDeviceName)
+                    ? working.SpotifyPreferredDeviceName
+                    : ("Gespeichertes Gerät (" + working.SpotifyPreferredDeviceId + ")");
+                cmbSpotifyDevice.Items.Add(new KeyValuePair<string, string>(working.SpotifyPreferredDeviceId, devLabel));
+                cmbSpotifyDevice.SelectedIndex = 1;
+            }
+            else
+            {
+                cmbSpotifyDevice.SelectedIndex = 0;
+            }
             chkTidalEnabled.IsChecked = working.TidalEnabled;
             string tiCid = GetTidalClientId();
             pwdTidalClientId.Password = tiCid;
             txtTidalClientId.Text = tiCid;
             chkYouTubeEnabled.IsChecked = working.YouTubeEnabled;
+            string ytKey = ReadSecretFile(YouTubeApiKeyFileName);
+            pwdYouTubeKey.Password = ytKey;
+            txtYouTubeKey.Text = ytKey;
             chkSmtcEnabled.IsChecked = working.SmtcEnabled;
             chkAmazonEnabled.IsChecked = working.AmazonMusicEnabled;
             chkAppleEnabled.IsChecked = working.AppleMusicEnabled;
@@ -6198,9 +6606,15 @@ while ($true) {
 
             working.SpotifyEnabled = chkSpotifyEnabled.IsChecked == true;
             working.CrossResolveToSpotify = chkCrossResolveSpotify.IsChecked == true;
+            working.RejectUnresolvedSpotifyFallback = chkRejectUnresolvedSpotify.IsChecked == true;
+            if (cmbSpotifyMatchStrictness.SelectedItem is ComboBoxItem strictCbi && strictCbi.Tag is string strictTag)
+                working.SpotifyMatchStrictness = NormalizeSpotifyMatchStrictness(strictTag);
             working.SpotifyClientId = "";
             if (cmbSpotifyDevice.SelectedItem is KeyValuePair<string, string> devKv)
-                working.SpotifyPreferredDeviceId = devKv.Key;
+            {
+                working.SpotifyPreferredDeviceId = devKv.Key ?? "";
+                working.SpotifyPreferredDeviceName = string.IsNullOrEmpty(devKv.Key) ? "" : (devKv.Value ?? "");
+            }
             working.TidalEnabled = chkTidalEnabled.IsChecked == true;
             working.TidalClientId = "";
             working.YouTubeEnabled = chkYouTubeEnabled.IsChecked == true;
@@ -6539,10 +6953,27 @@ while ($true) {
                 {
                     win.Dispatcher.Invoke((Action)delegate
                     {
+                        cmbSpotifyDevice.DisplayMemberPath = "Value";
                         cmbSpotifyDevice.Items.Clear();
                         cmbSpotifyDevice.Items.Add(new KeyValuePair<string, string>("", "(Aktives Gerät automatisch)"));
-                        for (int i = 0; i < devs.Count; i++) cmbSpotifyDevice.Items.Add(devs[i]);
-                        cmbSpotifyDevice.SelectedIndex = 0;
+                        int selectIdx = 0;
+                        string savedDevId = working.SpotifyPreferredDeviceId ?? "";
+                        for (int i = 0; i < devs.Count; i++)
+                        {
+                            cmbSpotifyDevice.Items.Add(devs[i]);
+                            if (!string.IsNullOrEmpty(savedDevId) &&
+                                string.Equals(devs[i].Key, savedDevId, StringComparison.Ordinal))
+                                selectIdx = i + 1;
+                        }
+                        if (!string.IsNullOrEmpty(savedDevId) && selectIdx == 0)
+                        {
+                            string devLabel = !string.IsNullOrWhiteSpace(working.SpotifyPreferredDeviceName)
+                                ? working.SpotifyPreferredDeviceName + " (offline)"
+                                : ("Gespeichertes Gerät (" + savedDevId + ")");
+                            cmbSpotifyDevice.Items.Add(new KeyValuePair<string, string>(savedDevId, devLabel));
+                            selectIdx = cmbSpotifyDevice.Items.Count - 1;
+                        }
+                        cmbSpotifyDevice.SelectedIndex = selectIdx;
                     });
                 }
                 catch { }
@@ -6607,11 +7038,31 @@ while ($true) {
             txtTidalAuthStatus.Text = "Status: Getrennt";
             pnlTidalManualCallback.Visibility = Visibility.Collapsed;
         };
+        btnToggleYouTubeKey.Click += delegate
+        {
+            if (txtYouTubeKey.Visibility == Visibility.Visible)
+            {
+                pwdYouTubeKey.Password = txtYouTubeKey.Text ?? "";
+                txtYouTubeKey.Visibility = Visibility.Collapsed;
+                pwdYouTubeKey.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                txtYouTubeKey.Text = pwdYouTubeKey.Password ?? "";
+                pwdYouTubeKey.Visibility = Visibility.Collapsed;
+                txtYouTubeKey.Visibility = Visibility.Visible;
+            }
+        };
         btnSaveYouTubeKey.Click += delegate
         {
-            bool saved = SaveSecretFile(YouTubeApiKeyFileName, pwdYouTubeKey.Password ?? "");
-            pwdYouTubeKey.Password = "";
-            txtFooterStatus.Text = saved ? "YouTube API-Key DPAPI-verschlüsselt gespeichert." : "Fehler: DPAPI-Verschlüsselung fehlgeschlagen!";
+            string rawYtKey = (txtYouTubeKey.Visibility == Visibility.Visible ? txtYouTubeKey.Text : pwdYouTubeKey.Password) ?? "";
+            rawYtKey = rawYtKey.Trim();
+            bool saved = SaveSecretFile(YouTubeApiKeyFileName, rawYtKey);
+            pwdYouTubeKey.Password = rawYtKey;
+            txtYouTubeKey.Text = rawYtKey;
+            txtFooterStatus.Text = saved
+                ? (string.IsNullOrEmpty(rawYtKey) ? "YouTube API-Key entfernt." : "YouTube API-Key DPAPI-verschlüsselt gespeichert.")
+                : "Fehler: DPAPI-Verschlüsselung fehlgeschlagen!";
         };
 
         // Language & Custom Message Editor

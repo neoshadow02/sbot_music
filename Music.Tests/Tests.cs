@@ -217,6 +217,29 @@ public static class Program
             bot.CPH.Args["rawInput"] = "";
             bot.HandleSongRequest();
             Assert(bot.CPH.RefundedRedemptions.Contains("rew-1:red-1"), "Reward auto-refunded on empty input");
+
+            // 6. Cross-Provider Normalization, Odesli Parsing, Verified Spotify Scoring & Provider Tags
+            CPHInline.NormalizeTrackForSearch("STMPD RCRDS", "Martin Garrix - Animals (Official Video)", out string normArtist1, out string normTitle1);
+            Assert(normArtist1 == "Martin Garrix" && normTitle1 == "Animals", "Normalize YouTube label channel + Artist - Title (Official Video)");
+
+            CPHInline.NormalizeTrackForSearch("Daft Punk - Topic", "Get Lucky (Official Audio) [4K]", out string normArtist2, out string normTitle2);
+            Assert(normArtist2 == "Daft Punk" && normTitle2 == "Get Lucky", "Normalize YouTube Topic channel + noise tags");
+
+            var goodCand = new CPHInline.MusicTrack { Provider = "spotify", Title = "Animals", Artist = "Martin Garrix", DurationMs = 304000 };
+            var badCand = new CPHInline.MusicTrack { Provider = "spotify", Title = "B.Rex Bestie - prod. by Sick Luke (feat. Lazza)", Artist = "Emis Killa, Lazza, Sick Luke", DurationMs = 210000 };
+            double goodScore = CPHInline.ScoreSpotifyCandidate(normArtist1, normTitle1, "STMPD RCRDS", 304000, goodCand);
+            double badScore = CPHInline.ScoreSpotifyCandidate(normArtist1, normTitle1, "STMPD RCRDS", 304000, badCand);
+            Assert(goodScore >= 0.85, "ScoreSpotifyCandidate accepts exact Martin Garrix - Animals match (score=" + goodScore.ToString("0.00") + ")");
+            Assert(badScore < 0.20, "ScoreSpotifyCandidate rejects unrelated Emis Killa mismatch (score=" + badScore.ToString("0.00") + ")");
+
+            string sampleOdesli = "{\"entityUniqueId\":\"AMAZON_SONG::B001234567\",\"linksByPlatform\":{\"spotify\":{\"entityUniqueId\":\"SPOTIFY_SONG::4A8cWgvIHTe3u3MukG7C6v\",\"url\":\"https://open.spotify.com/track/4A8cWgvIHTe3u3MukG7C6v\"}},\"entitiesByUniqueId\":{\"AMAZON_SONG::B001234567\":{\"title\":\"Animals\",\"artistName\":\"Martin Garrix\",\"thumbnailUrl\":\"https://example.com/art.jpg\"}}}";
+            var odesliParsed = CPHInline.ParseOdesliResponse(sampleOdesli);
+            Assert(odesliParsed != null && odesliParsed.SpotifyTrackId == "4A8cWgvIHTe3u3MukG7C6v" && odesliParsed.Title == "Animals" && odesliParsed.Artist == "Martin Garrix", "ParseOdesliResponse extracts Spotify ID and Amazon metadata");
+
+            var taggedTrack = new CPHInline.MusicTrack { Provider = "spotify", SourceProvider = "youtube" };
+            Assert(taggedTrack.GetProviderTag() == "SPOTIFY \u2190 YOUTUBE", "GetProviderTag shows cross-resolve origin [SPOTIFY <- YOUTUBE]");
+            var directTrack = new CPHInline.MusicTrack { Provider = "spotify" };
+            Assert(directTrack.GetProviderTag() == "SPOTIFY", "GetProviderTag shows plain [SPOTIFY] for direct links");
         }
         finally
         {
