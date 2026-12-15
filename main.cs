@@ -2530,18 +2530,52 @@ public class CPHInline
 
     private MusicTrack GetSpotifyTrackById(string trackId, PluginSettings settings)
     {
+        if (string.IsNullOrEmpty(trackId)) return null;
         string token = GetSpotifyToken(settings);
-        if (string.IsNullOrEmpty(token) || string.IsNullOrEmpty(trackId)) return null;
+        if (!string.IsNullOrEmpty(token))
+        {
+            try
+            {
+                string json = HttpSendBounded(
+                    "https://api.spotify.com/v1/tracks/" + Uri.EscapeDataString(trackId),
+                    "GET", new string[] { "api.spotify.com" }, token, null, null, "application/json",
+                    ProviderHttpTimeoutMs, MaxProviderJsonBytes, out int sc);
+                if (sc >= 200 && sc < 300 && !string.IsNullOrWhiteSpace(json))
+                    return ParseSpotifyTrackObject(JObject.Parse(json));
+            }
+            catch (Exception ex) { LogDebug("Spotify GetTrack error: " + ex.Message); }
+        }
+
+        // Public oEmbed fallback (works even without Spotify OAuth connection)
         try
         {
+            string canonicalUrl = "https://open.spotify.com/track/" + Uri.EscapeDataString(trackId);
+            string oembedUrl = "https://open.spotify.com/oembed?url=" + Uri.EscapeDataString(canonicalUrl);
             string json = HttpSendBounded(
-                "https://api.spotify.com/v1/tracks/" + Uri.EscapeDataString(trackId),
-                "GET", new string[] { "api.spotify.com" }, token, null, null, "application/json",
+                oembedUrl, "GET", new string[] { "open.spotify.com" }, null, null, null, "application/json",
                 ProviderHttpTimeoutMs, MaxProviderJsonBytes, out int sc);
             if (sc >= 200 && sc < 300 && !string.IsNullOrWhiteSpace(json))
-                return ParseSpotifyTrackObject(JObject.Parse(json));
+            {
+                JObject obj = JObject.Parse(json);
+                string title = obj["title"] != null ? obj["title"].ToString() : "";
+                string thumb = obj["thumbnail_url"] != null ? obj["thumbnail_url"].ToString() : "";
+                if (!string.IsNullOrWhiteSpace(title))
+                {
+                    return new MusicTrack
+                    {
+                        TrackId = trackId,
+                        Provider = "spotify",
+                        Title = StripControlChars(title).Trim(),
+                        Artist = "Spotify",
+                        DurationMs = 0,
+                        CoverUrl = thumb,
+                        Uri = "spotify:track:" + trackId,
+                        ExternalUrl = canonicalUrl
+                    };
+                }
+            }
         }
-        catch (Exception ex) { LogDebug("Spotify GetTrack error: " + ex.Message); }
+        catch (Exception ex) { LogDebug("Spotify oEmbed fallback error: " + ex.Message); }
         return null;
     }
 
