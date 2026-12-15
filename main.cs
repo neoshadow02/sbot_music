@@ -2887,6 +2887,18 @@ public class CPHInline
         if (parsed.Provider == "spotify" && settings.SpotifyEnabled)
         {
             resolved = GetSpotifyTrackById(parsed.TrackId, settings);
+            if (resolved == null)
+            {
+                resolved = new MusicTrack
+                {
+                    TrackId = parsed.TrackId,
+                    Provider = "spotify",
+                    Title = "Spotify Track (" + parsed.TrackId + ")",
+                    Artist = "Spotify",
+                    Uri = "spotify:track:" + parsed.TrackId,
+                    ExternalUrl = parsed.OriginalUrl
+                };
+            }
         }
         else if (parsed.Provider == "tidal" && settings.TidalEnabled)
         {
