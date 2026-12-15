@@ -190,6 +190,7 @@ public class CPHInline
         public string TidalClientId { get; set; }
         public bool YouTubeEnabled { get; set; }
         public bool AmazonMusicEnabled { get; set; }
+        public bool AppleMusicEnabled { get; set; }
         public bool SmtcEnabled { get; set; }
         public string SmtcAppFilterCsv { get; set; }
         public int OAuthCallbackPort { get; set; }
@@ -237,8 +238,9 @@ public class CPHInline
             TidalClientId = "";
             YouTubeEnabled = true;
             AmazonMusicEnabled = true;
+            AppleMusicEnabled = true;
             SmtcEnabled = true;
-            SmtcAppFilterCsv = "spotify,tidal,amazon,music,chrome,msedge,firefox,brave,opera,vlc";
+            SmtcAppFilterCsv = "spotify,tidal,amazon,apple,music,chrome,msedge,firefox,brave,opera,vlc";
             OAuthCallbackPort = 27182;
             BroadcastNowPlayingOverlay = true;
         }
@@ -291,6 +293,7 @@ public class CPHInline
                 TidalClientId = TidalClientId ?? "",
                 YouTubeEnabled = YouTubeEnabled,
                 AmazonMusicEnabled = AmazonMusicEnabled,
+                AppleMusicEnabled = AppleMusicEnabled,
                 SmtcEnabled = SmtcEnabled,
                 SmtcAppFilterCsv = SmtcAppFilterCsv ?? "",
                 OAuthCallbackPort = OAuthCallbackPort,
@@ -1463,6 +1466,18 @@ public class CPHInline
         @"(?:^\?|&)trackAsin=([A-Za-z0-9]{1,32})(?:&|$)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
 
+    private static readonly Regex AppleMusicSongPathRegex = new Regex(
+        @"^/([a-z]{2})/song/(?:[^/]+/)?(\d{4,18})/?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
+
+    private static readonly Regex AppleMusicAlbumPathRegex = new Regex(
+        @"^/([a-z]{2})/album/(?:[^/]+/)?(\d{4,18})/?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
+
+    private static readonly Regex AppleMusicQueryIRegex = new Regex(
+        @"(?:^\?|&)i=(\d{4,18})(?:&|$)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
+
     private static readonly Regex SchemePrefixRegex = new Regex(
         @"^[a-z][a-z0-9+.-]*:",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, RegexTimeout);
@@ -1672,6 +1687,34 @@ public class CPHInline
                     return result;
                 }
             }
+            else if (host == "music.apple.com")
+            {
+                Match mSong = AppleMusicSongPathRegex.Match(path);
+                if (mSong.Success)
+                {
+                    string region = mSong.Groups[1].Value.ToLowerInvariant();
+                    string songId = mSong.Groups[2].Value;
+                    result.Provider = "apple";
+                    result.TrackId = songId;
+                    result.OriginalUrl = "https://music.apple.com/" + region + "/song/" + songId;
+                    return result;
+                }
+                Match mAlbum = AppleMusicAlbumPathRegex.Match(path);
+                if (mAlbum.Success)
+                {
+                    string region = mAlbum.Groups[1].Value.ToLowerInvariant();
+                    string albumId = mAlbum.Groups[2].Value;
+                    Match mTrack = AppleMusicQueryIRegex.Match(query);
+                    if (mTrack.Success)
+                    {
+                        string songId = mTrack.Groups[1].Value;
+                        result.Provider = "apple";
+                        result.TrackId = songId;
+                        result.OriginalUrl = "https://music.apple.com/" + region + "/album/" + albumId + "?i=" + songId;
+                        return result;
+                    }
+                }
+            }
 
             result.Provider = "invalid";
             result.Query = "";
@@ -1708,7 +1751,8 @@ public class CPHInline
 
         ParsedMusicLink parsed = ParseMusicInput(cleaned);
         if ((parsed.Provider == "spotify" || parsed.Provider == "tidal" ||
-             parsed.Provider == "youtube" || parsed.Provider == "amazon") &&
+             parsed.Provider == "youtube" || parsed.Provider == "amazon" ||
+             parsed.Provider == "apple") &&
             !string.IsNullOrEmpty(parsed.OriginalUrl) &&
             parsed.OriginalUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
             !ContainsUnsafeUriChars(parsed.OriginalUrl))
@@ -2940,6 +2984,52 @@ public class CPHInline
         return null;
     }
 
+    // --- APPLE MUSIC (PUBLIC ITUNES LOOKUP API — NO DEVELOPER ACCOUNT NEEDED) ---
+    private MusicTrack GetAppleMusicTrackById(string trackId, string fallbackUrl)
+    {
+        if (string.IsNullOrEmpty(trackId)) return null;
+        try
+        {
+            string url = "https://itunes.apple.com/lookup?id=" + Uri.EscapeDataString(trackId);
+            string json = HttpSendBounded(
+                url, "GET", new string[] { "itunes.apple.com" }, null, null, null, "application/json",
+                ProviderHttpTimeoutMs, MaxProviderJsonBytes, out int sc);
+            if (sc >= 200 && sc < 300 && !string.IsNullOrWhiteSpace(json))
+            {
+                JArray results = JObject.Parse(json)["results"] as JArray;
+                if (results != null && results.Count > 0)
+                {
+                    JObject item = results[0] as JObject;
+                    string title = item?["trackName"]?.ToString() ?? "";
+                    string artist = item?["artistName"]?.ToString() ?? "";
+                    int durMs = item?["trackTimeMillis"] != null ? item["trackTimeMillis"].Value<int>() : 0;
+                    string art = item?["artworkUrl100"]?.ToString() ?? "";
+                    if (!string.IsNullOrEmpty(art))
+                        art = art.Replace("100x100bb", "600x600bb");
+                    string exp = item?["trackExplicitness"]?.ToString() ?? "";
+                    bool isExplicit = string.Equals(exp, "explicit", StringComparison.OrdinalIgnoreCase);
+                    if (!string.IsNullOrEmpty(title))
+                    {
+                        return new MusicTrack
+                        {
+                            TrackId = trackId,
+                            Provider = "apple",
+                            Title = StripControlChars(title).Trim(),
+                            Artist = StripControlChars(artist).Trim(),
+                            DurationMs = durMs,
+                            CoverUrl = art,
+                            IsExplicit = isExplicit,
+                            Uri = fallbackUrl,
+                            ExternalUrl = fallbackUrl
+                        };
+                    }
+                }
+            }
+        }
+        catch (Exception ex) { LogDebug("Apple Music iTunes Lookup error: " + ex.Message); }
+        return null;
+    }
+
     // --- UNIVERSAL RESOLVER & CROSS-RESOLUTION ---
     private MusicTrack ResolveMusicTrack(string rawInput, PluginSettings settings)
     {
@@ -3003,6 +3093,22 @@ public class CPHInline
                 Uri = parsed.OriginalUrl,
                 ExternalUrl = parsed.OriginalUrl
             };
+        }
+        else if (parsed.Provider == "apple" && settings.AppleMusicEnabled)
+        {
+            resolved = GetAppleMusicTrackById(parsed.TrackId, parsed.OriginalUrl);
+            if (resolved == null)
+            {
+                resolved = new MusicTrack
+                {
+                    TrackId = parsed.TrackId,
+                    Provider = "apple",
+                    Title = "Apple Music Track #" + parsed.TrackId,
+                    Artist = "Apple Music",
+                    Uri = parsed.OriginalUrl,
+                    ExternalUrl = parsed.OriginalUrl
+                };
+            }
         }
         else
         {
@@ -3155,6 +3261,7 @@ while ($true) {
         if (s.IndexOf("spotify", StringComparison.Ordinal) >= 0) return "spotify";
         if (s.IndexOf("tidal", StringComparison.Ordinal) >= 0) return "tidal";
         if (s.IndexOf("amazon", StringComparison.Ordinal) >= 0) return "amazon";
+        if (s.IndexOf("apple", StringComparison.Ordinal) >= 0 || s.IndexOf("itunes", StringComparison.Ordinal) >= 0) return "apple";
         if (s.IndexOf("youtube", StringComparison.Ordinal) >= 0 || s.IndexOf("ytmusic", StringComparison.Ordinal) >= 0) return "youtube";
         return "smtc";
     }
@@ -5454,9 +5561,10 @@ while ($true) {
 
                     <Border Style=""{StaticResource CardStyle}"" VerticalAlignment=""Top"">
                         <StackPanel>
-                            <TextBlock Text=""&#128187; WINDOWS SMTC &amp; AMAZON MUSIC"" Style=""{StaticResource SectionTitle}""/>
-                            <CheckBox x:Name=""ChkSmtcEnabled"" Content=""Windows SMTC Bridge aktivieren (Tidal, Amazon, YTM, Browser)"" Style=""{StaticResource DarkCheckBox}""/>
+                            <TextBlock Text=""&#128187; WINDOWS SMTC, AMAZON &amp; APPLE MUSIC"" Style=""{StaticResource SectionTitle}""/>
+                            <CheckBox x:Name=""ChkSmtcEnabled"" Content=""Windows SMTC Bridge aktivieren (Tidal, Amazon, Apple, YTM, Browser)"" Style=""{StaticResource DarkCheckBox}""/>
                             <CheckBox x:Name=""ChkAmazonEnabled"" Content=""Amazon Music Links &amp; SMTC-Erkennung aktivieren"" Style=""{StaticResource DarkCheckBox}""/>
+                            <CheckBox x:Name=""ChkAppleEnabled"" Content=""Apple Music Links (iTunes Lookup) &amp; SMTC-Erkennung aktivieren"" Style=""{StaticResource DarkCheckBox}""/>
                             <CheckBox x:Name=""ChkOpenDeepLink"" Content=""Bei SMTC-Queue-Wechsel Deep-Link/URL öffnen"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,2,0,8""/>
                             <TextBlock Text=""Ziel-Player-Modus"" Style=""{StaticResource FieldLabel}""/>
                             <ComboBox x:Name=""CmbTargetPlayerMode"" Style=""{StaticResource DarkComboBox}"" Margin=""0,0,0,8""/>
@@ -5791,6 +5899,7 @@ while ($true) {
 
         var chkSmtcEnabled = (CheckBox)win.FindName("ChkSmtcEnabled");
         var chkAmazonEnabled = (CheckBox)win.FindName("ChkAmazonEnabled");
+        var chkAppleEnabled = (CheckBox)win.FindName("ChkAppleEnabled");
         var chkOpenDeepLink = (CheckBox)win.FindName("ChkOpenDeepLink");
         var cmbTargetPlayerMode = (ComboBox)win.FindName("CmbTargetPlayerMode");
         var txtSmtcFilter = (TextBox)win.FindName("TxtSmtcFilter");
@@ -6032,6 +6141,7 @@ while ($true) {
             chkYouTubeEnabled.IsChecked = working.YouTubeEnabled;
             chkSmtcEnabled.IsChecked = working.SmtcEnabled;
             chkAmazonEnabled.IsChecked = working.AmazonMusicEnabled;
+            chkAppleEnabled.IsChecked = working.AppleMusicEnabled;
             chkOpenDeepLink.IsChecked = working.OpenDeepLinkOnSmtcAdvance;
             cmbTargetPlayerMode.SelectedItem = working.TargetPlayerMode;
             txtSmtcFilter.Text = working.SmtcAppFilterCsv ?? "";
@@ -6096,6 +6206,7 @@ while ($true) {
             working.YouTubeEnabled = chkYouTubeEnabled.IsChecked == true;
             working.SmtcEnabled = chkSmtcEnabled.IsChecked == true;
             working.AmazonMusicEnabled = chkAmazonEnabled.IsChecked == true;
+            working.AppleMusicEnabled = chkAppleEnabled.IsChecked == true;
             working.OpenDeepLinkOnSmtcAdvance = chkOpenDeepLink.IsChecked == true;
             working.TargetPlayerMode = Convert.ToString(cmbTargetPlayerMode.SelectedItem ?? "auto");
             working.SmtcAppFilterCsv = txtSmtcFilter.Text ?? "";

@@ -96,6 +96,15 @@ public static class Program
             var am = CPHInline.ParseMusicInput("https://music.amazon.de/albums/B08XYZ123?trackAsin=B08TRK999");
             Assert(am.Provider == "amazon" && am.TrackId == "B08TRK999" && am.OriginalUrl == "https://music.amazon.de/tracks/B08TRK999", "Parse Amazon Music URL (canonicalized)");
 
+            var apSong = CPHInline.ParseMusicInput("https://music.apple.com/de/song/never-gonna-give-you-up/1559523359");
+            Assert(apSong.Provider == "apple" && apSong.TrackId == "1559523359" && apSong.OriginalUrl == "https://music.apple.com/de/song/1559523359", "Parse Apple Music Song URL");
+
+            var apAlbum = CPHInline.ParseMusicInput("https://music.apple.com/us/album/whenever-you-need-somebody/1559523357?i=1559523359");
+            Assert(apAlbum.Provider == "apple" && apAlbum.TrackId == "1559523359" && apAlbum.OriginalUrl == "https://music.apple.com/us/album/1559523357?i=1559523359", "Parse Apple Music Album+Track URL");
+
+            Assert(CPHInline.TryNormalizeSafePlaybackDeepLink("https://music.apple.com/de/song/never-gonna-give-you-up/1559523359", out string normAp) && normAp == "https://music.apple.com/de/song/1559523359", "Normalize safe Apple Music deep-link");
+            Assert(CPHInline.ParseMusicInput("https://music.apple.evil.com/de/song/test/1559523359").Provider == "invalid", "Reject spoofed Apple Music host");
+
             var srch = CPHInline.ParseMusicInput("Zelda Breath of the Wild Main Theme");
             Assert(srch.Provider == "search" && srch.Query == "Zelda Breath of the Wild Main Theme", "Parse Plain Search Query");
 
