@@ -3959,40 +3959,43 @@ while ($running) {
         }
 
         $coverKey = $appId + '|' + $title + '|' + $artist
-        $sig = $coverKey + '|' + $isPlaying + '|' + $durMs
+        if ($coverKey -ne $lastCoverKey -or [string]::IsNullOrEmpty($lastCoverB64)) {
+            if ($coverKey -ne $lastCoverKey) {
+                $lastCoverKey = $coverKey
+                $lastCoverB64 = ''
+            }
+            if ($null -ne $props -and $null -ne $props.Thumbnail) {
+                try {
+                    $stream = Await-WinRT ($props.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+                    if ($null -ne $stream -and $stream.Size -gt 0 -and $stream.Size -lt 1048576) {
+                        $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
+                        $ms = New-Object System.IO.MemoryStream
+                        $netStream.CopyTo($ms)
+                        $bytes = $ms.ToArray()
+                        if ($bytes.Length -gt 0) {
+                            $mime = [string]$stream.ContentType
+                            if ([string]::IsNullOrWhiteSpace($mime) -or -not ($mime -match '^image/(png|jpeg|jpg|webp|gif|bmp)$')) {
+                                if ($bytes.Length -ge 4 -and $bytes[0] -eq 0x89 -and $bytes[1] -eq 0x50 -and $bytes[2] -eq 0x4E -and $bytes[3] -eq 0x47) { $mime = 'image/png' }
+                                elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0x42 -and $bytes[1] -eq 0x4D) { $mime = 'image/bmp' }
+                                elseif ($bytes.Length -ge 4 -and $bytes[0] -eq 0x47 -and $bytes[1] -eq 0x49 -and $bytes[2] -eq 0x46) { $mime = 'image/gif' }
+                                else { $mime = 'image/jpeg' }
+                            }
+                            $lastCoverB64 = 'data:' + $mime + ';base64,' + [Convert]::ToBase64String($bytes)
+                        }
+                        $ms.Dispose()
+                        $netStream.Dispose()
+                        $stream.Dispose()
+                    }
+                } catch {}
+            }
+        }
+
+        $sig = $coverKey + '|' + $isPlaying + '|' + $durMs + '|' + $lastCoverB64.Length
         $expectedPos = if ($isPlaying) { $lastEmitPosMs + [int]$lastEmitSw.ElapsedMilliseconds } else { $lastEmitPosMs }
         $posDrift = [Math]::Abs($posMs - $expectedPos)
         $shouldEmit = ($sig -ne $lastEmitSig) -or ($posDrift -gt 2500) -or ($lastEmitSw.ElapsedMilliseconds -ge 10000)
 
         if ($shouldEmit) {
-            if ($coverKey -ne $lastCoverKey) {
-                $lastCoverKey = $coverKey
-                $lastCoverB64 = ''
-                if ($null -ne $props -and $null -ne $props.Thumbnail) {
-                    try {
-                        $stream = Await-WinRT ($props.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
-                        if ($null -ne $stream -and $stream.Size -gt 0 -and $stream.Size -lt 1048576) {
-                            $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
-                            $ms = New-Object System.IO.MemoryStream
-                            $netStream.CopyTo($ms)
-                            $bytes = $ms.ToArray()
-                            if ($bytes.Length -gt 0) {
-                                $mime = [string]$stream.ContentType
-                                if ([string]::IsNullOrWhiteSpace($mime) -or -not ($mime -match '^image/(png|jpeg|jpg|webp|gif|bmp)$')) {
-                                    if ($bytes.Length -ge 4 -and $bytes[0] -eq 0x89 -and $bytes[1] -eq 0x50 -and $bytes[2] -eq 0x4E -and $bytes[3] -eq 0x47) { $mime = 'image/png' }
-                                    elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0x42 -and $bytes[1] -eq 0x4D) { $mime = 'image/bmp' }
-                                    elseif ($bytes.Length -ge 4 -and $bytes[0] -eq 0x47 -and $bytes[1] -eq 0x49 -and $bytes[2] -eq 0x46) { $mime = 'image/gif' }
-                                    else { $mime = 'image/jpeg' }
-                                }
-                                $lastCoverB64 = 'data:' + $mime + ';base64,' + [Convert]::ToBase64String($bytes)
-                            }
-                            $ms.Dispose()
-                            $netStream.Dispose()
-                            $stream.Dispose()
-                        }
-                    } catch {}
-                }
-            }
 
             $payload = @{
                 hasTrack = (-not [string]::IsNullOrWhiteSpace($title))

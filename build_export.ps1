@@ -168,9 +168,7 @@ $AllActions = @(
     ) @(
         New-ExecMethodSubAction "d1000001-5b07-4d00-9300-000000000001" "OpenSettingsGui" 0
     )),
-    (New-ActionObj "a1000001-5b07-4d00-9010-000000000002" "[Music Controller] - Core - NowPlaying Sync" "[sbot_music] Music Controller - Core" @(
-        [ordered]@{ timerId = $TimerSyncId; id = "c1000001-5b07-4d00-9200-000000000002"; type = 701; enabled = $true; exclusions = @() }
-    ) @(
+    (New-ActionObj "a1000001-5b07-4d00-9010-000000000002" "[Music Controller] - Core - NowPlaying Sync" "[sbot_music] Music Controller - Core" @() @(
         New-ExecMethodSubAction "d1000001-5b07-4d00-9300-000000000002" "SyncNowPlayingTick" 0
     )),
     (New-ActionObj "a1000001-5b07-4d00-9010-000000000003" "[Music Controller] - Core - Update Check (!musicUpdate)" "[sbot_music] Music Controller - Core" @(
@@ -276,7 +274,7 @@ $ImportObj = [ordered]@{
         commands         = $AllCommands
         websocketServers = @()
         websocketClients = @()
-        timers           = @($TimerSync)
+        timers           = @()
     }
     version        = 24
     exportedFrom   = "1.0.7"
