@@ -156,13 +156,15 @@ public class CPHInline
 
         // Queue & Song-Request Settings
         public bool QueueEnabled { get; set; }
-        public string TargetPlayerMode { get; set; } // "auto", "spotify", "smtc"
+        public string TargetPlayerMode { get; set; } // "auto", "spotify", "tidal", "apple_music", "amazon_music", "youtube_music", "smtc"
         public bool CrossResolveToSpotify { get; set; }
         public bool UseOdesliCrossResolve { get; set; }
         public bool RejectUnresolvedSpotifyFallback { get; set; }
         public string SpotifyMatchStrictness { get; set; } // "balanced" (0.55), "strict" (0.70)
         public bool AutoAdvanceQueue { get; set; }
         public bool OpenDeepLinkOnSmtcAdvance { get; set; }
+        public string DeepLinkLaunchMode { get; set; } // "app", "web"
+        public bool SmtcAutoPlayAfterDeepLink { get; set; }
         public int MaxQueueSize { get; set; }
         public int MaxRequestsPerUser { get; set; }
         public int MaxTrackDurationSec { get; set; }
@@ -217,6 +219,8 @@ public class CPHInline
             SpotifyMatchStrictness = "balanced";
             AutoAdvanceQueue = true;
             OpenDeepLinkOnSmtcAdvance = false;
+            DeepLinkLaunchMode = "app";
+            SmtcAutoPlayAfterDeepLink = true;
             MaxQueueSize = 25;
             MaxRequestsPerUser = 2;
             MaxTrackDurationSec = 420;
@@ -276,6 +280,8 @@ public class CPHInline
                 SpotifyMatchStrictness = SpotifyMatchStrictness,
                 AutoAdvanceQueue = AutoAdvanceQueue,
                 OpenDeepLinkOnSmtcAdvance = OpenDeepLinkOnSmtcAdvance,
+                DeepLinkLaunchMode = DeepLinkLaunchMode,
+                SmtcAutoPlayAfterDeepLink = SmtcAutoPlayAfterDeepLink,
                 MaxQueueSize = MaxQueueSize,
                 MaxRequestsPerUser = MaxRequestsPerUser,
                 MaxTrackDurationSec = MaxTrackDurationSec,
@@ -478,7 +484,12 @@ public class CPHInline
     private static bool SmtcBridgeRunning = false;
     private static string SmtcBridgeLastError = "";
 
-    private const int BackgroundSyncIntervalMs = 2000;
+    private const int BackgroundSyncIntervalMs = 3000;
+    private const int SpotifyPollMinIntervalSec = 5;
+    private const int SpotifyRateLimitBackoffSec = 60;
+    private static DateTime LastSpotifyPollUtc = DateTime.MinValue;
+    private static DateTime SpotifyRateLimitedUntilUtc = DateTime.MinValue;
+    private static NowPlayingState LastSpotifyPollState = null;
     private static System.Threading.Timer BackgroundSyncTimer;
     private static int BackgroundSyncInFlight = 0;
     private static volatile bool IsDisposing = false;
@@ -824,12 +835,21 @@ public class CPHInline
         }
     }
 
-    private string NormalizeTargetPlayerMode(string raw)
+    public static string NormalizeTargetPlayerMode(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return "auto";
         string s = raw.Trim().ToLowerInvariant();
-        if (s == "spotify" || s == "smtc" || s == "auto") return s;
+        if (s == "spotify" || s == "tidal" || s == "apple_music" ||
+            s == "amazon_music" || s == "youtube_music" || s == "smtc" || s == "auto")
+            return s;
         return "auto";
+    }
+
+    public static string NormalizeDeepLinkLaunchMode(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "app";
+        string s = raw.Trim().ToLowerInvariant();
+        return s == "web" ? "web" : "app";
     }
 
     public static string NormalizeSpotifyMatchStrictness(string raw)
@@ -848,6 +868,7 @@ public class CPHInline
             s.CustomMessages = new Dictionary<string, string>(StringComparer.Ordinal);
 
         s.TargetPlayerMode = NormalizeTargetPlayerMode(s.TargetPlayerMode);
+        s.DeepLinkLaunchMode = NormalizeDeepLinkLaunchMode(s.DeepLinkLaunchMode);
         s.SpotifyMatchStrictness = NormalizeSpotifyMatchStrictness(s.SpotifyMatchStrictness);
         s.MaxQueueSize = ClampInt(s.MaxQueueSize, 1, 200);
         s.MaxRequestsPerUser = ClampInt(s.MaxRequestsPerUser, 1, 50);
@@ -1777,6 +1798,18 @@ public class CPHInline
         {
             normalizedUri = "tidal://track/" + mTi.Groups[1].Value;
             return true;
+        }
+
+        if (cleaned.StartsWith("music://music.apple.com/", StringComparison.OrdinalIgnoreCase))
+        {
+            string httpsEquiv = "https://" + cleaned.Substring("music://".Length);
+            ParsedMusicLink appleParsed = ParseMusicInput(httpsEquiv);
+            if (appleParsed.Provider == "apple" && !string.IsNullOrEmpty(appleParsed.OriginalUrl))
+            {
+                normalizedUri = "music://" + appleParsed.OriginalUrl.Substring("https://".Length);
+                return true;
+            }
+            return false;
         }
 
         if (!cleaned.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
@@ -2763,6 +2796,16 @@ public class CPHInline
 
     private NowPlayingState GetSpotifyCurrentlyPlaying(PluginSettings settings)
     {
+        DateTime nowUtc = GetUtcNow();
+        lock (StateLock)
+        {
+            if (nowUtc < SpotifyRateLimitedUntilUtc)
+                return null;
+            if (LastSpotifyPollState != null && (nowUtc - LastSpotifyPollUtc).TotalSeconds < SpotifyPollMinIntervalSec)
+                return LastSpotifyPollState;
+            LastSpotifyPollUtc = nowUtc;
+        }
+
         string token = GetSpotifyToken(settings);
         if (string.IsNullOrEmpty(token)) return null;
         try
@@ -2771,15 +2814,32 @@ public class CPHInline
                 "https://api.spotify.com/v1/me/player/currently-playing",
                 "GET", new string[] { "api.spotify.com" }, token, null, null, "application/json",
                 ProviderHttpTimeoutMs, MaxProviderJsonBytes, out int sc);
-            if (sc == 204 || sc < 200 || sc >= 300 || string.IsNullOrWhiteSpace(json))
+            if (sc == 429)
+            {
+                lock (StateLock)
+                {
+                    SpotifyRateLimitedUntilUtc = GetUtcNow().AddSeconds(SpotifyRateLimitBackoffSec);
+                    LastSpotifyPollState = null;
+                }
+                CPH.LogWarn($"{LogTag} Spotify API HTTP 429 (QUOTA_EXCEEDED) — pausing Spotify polling for {SpotifyRateLimitBackoffSec}s (SMTC fallback active).");
                 return null;
+            }
+            if (sc == 204 || sc < 200 || sc >= 300 || string.IsNullOrWhiteSpace(json))
+            {
+                lock (StateLock) { LastSpotifyPollState = null; }
+                return null;
+            }
 
             JObject obj = JObject.Parse(json);
             JObject item = obj["item"] as JObject;
             MusicTrack track = ParseSpotifyTrackObject(item);
-            if (track == null) return null;
+            if (track == null)
+            {
+                lock (StateLock) { LastSpotifyPollState = null; }
+                return null;
+            }
 
-            return new NowPlayingState
+            NowPlayingState state = new NowPlayingState
             {
                 HasTrack = true,
                 IsPlaying = obj["is_playing"] != null && obj["is_playing"].Value<bool>(),
@@ -2795,6 +2855,8 @@ public class CPHInline
                 DurationMs = track.DurationMs,
                 UpdatedAtUtc = GetUtcNow().ToString("o", CultureInfo.InvariantCulture)
             };
+            lock (StateLock) { LastSpotifyPollState = state; }
+            return state;
         }
         catch (Exception ex) { LogDebug("Spotify CurrentlyPlaying error: " + ex.Message); }
         return null;
@@ -3081,9 +3143,32 @@ public class CPHInline
     public class OdesliLookupResult
     {
         public string SpotifyTrackId { get; set; }
+        public string SpotifyUrl { get; set; }
+        public string TidalUrl { get; set; }
+        public string AppleMusicUrl { get; set; }
+        public string AmazonMusicUrl { get; set; }
+        public string YouTubeMusicUrl { get; set; }
+        public string YouTubeUrl { get; set; }
         public string Title { get; set; }
         public string Artist { get; set; }
         public string CoverUrl { get; set; }
+
+        public string GetUrlForProvider(string provider)
+        {
+            if (string.IsNullOrWhiteSpace(provider)) return "";
+            switch (provider.Trim().ToLowerInvariant())
+            {
+                case "spotify": return SpotifyUrl ?? "";
+                case "tidal": return TidalUrl ?? "";
+                case "apple":
+                case "apple_music": return AppleMusicUrl ?? "";
+                case "amazon":
+                case "amazon_music": return AmazonMusicUrl ?? "";
+                case "youtube":
+                case "youtube_music": return !string.IsNullOrEmpty(YouTubeMusicUrl) ? YouTubeMusicUrl : (YouTubeUrl ?? "");
+                default: return "";
+            }
+        }
     }
 
     private const int MaxOdesliCacheEntries = 200;
@@ -3120,8 +3205,19 @@ public class CPHInline
             JObject root = JObject.Parse(json);
             OdesliLookupResult res = new OdesliLookupResult();
 
-            // 1. Direct Spotify entity mapping
-            string spEntityKey = root["linksByPlatform"]?["spotify"]?["entityUniqueId"]?.ToString() ?? "";
+            // 1. Platform URLs & direct Spotify entity mapping
+            JObject links = root["linksByPlatform"] as JObject;
+            if (links != null)
+            {
+                res.SpotifyUrl = StripControlChars(links["spotify"]?["url"]?.ToString() ?? "").Trim();
+                res.TidalUrl = StripControlChars(links["tidal"]?["url"]?.ToString() ?? "").Trim();
+                res.AppleMusicUrl = StripControlChars(links["appleMusic"]?["url"]?.ToString() ?? "").Trim();
+                res.AmazonMusicUrl = StripControlChars(links["amazonMusic"]?["url"]?.ToString() ?? "").Trim();
+                res.YouTubeMusicUrl = StripControlChars(links["youtubeMusic"]?["url"]?.ToString() ?? "").Trim();
+                res.YouTubeUrl = StripControlChars(links["youtube"]?["url"]?.ToString() ?? "").Trim();
+            }
+
+            string spEntityKey = links?["spotify"]?["entityUniqueId"]?.ToString() ?? "";
             if (!string.IsNullOrEmpty(spEntityKey))
             {
                 int idx = spEntityKey.LastIndexOf("::", StringComparison.Ordinal);
@@ -3132,18 +3228,14 @@ public class CPHInline
                         res.SpotifyTrackId = id;
                 }
             }
-            if (string.IsNullOrEmpty(res.SpotifyTrackId))
+            if (string.IsNullOrEmpty(res.SpotifyTrackId) && !string.IsNullOrEmpty(res.SpotifyUrl))
             {
-                string spUrl = root["linksByPlatform"]?["spotify"]?["url"]?.ToString() ?? "";
-                if (!string.IsNullOrEmpty(spUrl))
-                {
-                    ParsedMusicLink spParsed = ParseMusicInput(spUrl);
-                    if (spParsed.Provider == "spotify" && !string.IsNullOrEmpty(spParsed.TrackId))
-                        res.SpotifyTrackId = spParsed.TrackId;
-                }
+                ParsedMusicLink spParsed = ParseMusicInput(res.SpotifyUrl);
+                if (spParsed.Provider == "spotify" && !string.IsNullOrEmpty(spParsed.TrackId))
+                    res.SpotifyTrackId = spParsed.TrackId;
             }
 
-            // 2. Fallback metadata (especially useful for Amazon Music)
+            // 2. Fallback metadata (especially useful for Amazon Music / Tidal / Apple Music)
             string primaryKey = root["entityUniqueId"]?.ToString() ?? "";
             JObject entities = root["entitiesByUniqueId"] as JObject;
             JObject entity = null;
@@ -3161,7 +3253,13 @@ public class CPHInline
                 res.CoverUrl = StripControlChars(entity["thumbnailUrl"]?.ToString() ?? "").Trim();
             }
 
-            if (string.IsNullOrEmpty(res.SpotifyTrackId) && string.IsNullOrEmpty(res.Title))
+            if (string.IsNullOrEmpty(res.SpotifyTrackId) &&
+                string.IsNullOrEmpty(res.TidalUrl) &&
+                string.IsNullOrEmpty(res.AppleMusicUrl) &&
+                string.IsNullOrEmpty(res.AmazonMusicUrl) &&
+                string.IsNullOrEmpty(res.YouTubeMusicUrl) &&
+                string.IsNullOrEmpty(res.YouTubeUrl) &&
+                string.IsNullOrEmpty(res.Title))
                 return null;
             return res;
         }
@@ -3343,10 +3441,191 @@ public class CPHInline
         return null;
     }
 
-    // --- UNIVERSAL RESOLVER & CROSS-RESOLUTION ---
-    private MusicTrack ResolveMusicTrack(string rawInput, PluginSettings settings, out bool rejectedUnresolvedSpotify)
+    public static string GetEffectiveTargetProvider(PluginSettings settings)
     {
-        rejectedUnresolvedSpotify = false;
+        if (settings == null) return "";
+        string mode = NormalizeTargetPlayerMode(settings.TargetPlayerMode);
+        switch (mode)
+        {
+            case "spotify": return "spotify";
+            case "tidal": return "tidal";
+            case "apple_music": return "apple";
+            case "amazon_music": return "amazon";
+            case "youtube_music": return "youtube";
+            case "smtc": return "";
+            default:
+                return (settings.SpotifyEnabled && settings.CrossResolveToSpotify) ? "spotify" : "";
+        }
+    }
+
+    private MusicTrack SearchItunesTrack(string query)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return null;
+        try
+        {
+            string url = "https://itunes.apple.com/search?term=" + Uri.EscapeDataString(query.Trim()) + "&media=music&entity=song&limit=5";
+            string json = HttpSendBounded(
+                url, "GET", new string[] { "itunes.apple.com" }, null, null, null, "application/json",
+                4000, MaxProviderJsonBytes, out int sc);
+            if (sc < 200 || sc >= 300 || string.IsNullOrWhiteSpace(json))
+                return null;
+
+            JObject root = JObject.Parse(json);
+            JArray results = root["results"] as JArray;
+            if (results == null || results.Count == 0) return null;
+
+            JObject first = results[0] as JObject;
+            if (first == null) return null;
+
+            string trackId = first["trackId"]?.ToString() ?? "";
+            string trackUrl = StripControlChars(first["trackViewUrl"]?.ToString() ?? "").Trim();
+            string title = StripControlChars(first["trackName"]?.ToString() ?? "").Trim();
+            string artist = StripControlChars(first["artistName"]?.ToString() ?? "").Trim();
+            string album = StripControlChars(first["collectionName"]?.ToString() ?? "").Trim();
+            string cover = StripControlChars(first["artworkUrl100"]?.ToString() ?? "").Trim();
+            if (!string.IsNullOrEmpty(cover))
+                cover = cover.Replace("100x100bb", "300x300bb");
+            int durationMs = (int?)first["trackTimeMillis"] ?? 0;
+
+            if (string.IsNullOrEmpty(title) || string.IsNullOrEmpty(trackUrl))
+                return null;
+
+            return new MusicTrack
+            {
+                TrackId = trackId,
+                Provider = "apple",
+                Title = title,
+                Artist = artist,
+                Album = album,
+                DurationMs = durationMs,
+                CoverUrl = cover,
+                Uri = trackUrl,
+                ExternalUrl = trackUrl
+            };
+        }
+        catch (Exception ex) { LogDebug("iTunes search error: " + ex.Message); }
+        return null;
+    }
+
+    private MusicTrack BuildTrackFromOdesliTarget(
+        OdesliLookupResult odesli, string targetProvider, string sourceProvider,
+        MusicTrack fallbackMeta, PluginSettings settings)
+    {
+        if (odesli == null || string.IsNullOrEmpty(targetProvider)) return null;
+
+        if (targetProvider == "spotify" && !string.IsNullOrEmpty(odesli.SpotifyTrackId))
+        {
+            MusicTrack exactSp = GetSpotifyTrackById(odesli.SpotifyTrackId, settings);
+            if (exactSp != null)
+            {
+                exactSp.SourceProvider = sourceProvider ?? "";
+                return exactSp;
+            }
+        }
+
+        string targetUrl = odesli.GetUrlForProvider(targetProvider);
+        if (string.IsNullOrEmpty(targetUrl)) return null;
+
+        ParsedMusicLink targetParsed = ParseMusicInput(targetUrl);
+        string title = !string.IsNullOrWhiteSpace(odesli.Title) ? odesli.Title : (fallbackMeta != null ? fallbackMeta.Title : "");
+        string artist = !string.IsNullOrWhiteSpace(odesli.Artist) ? odesli.Artist : (fallbackMeta != null ? fallbackMeta.Artist : "");
+        string cover = !string.IsNullOrWhiteSpace(odesli.CoverUrl) ? odesli.CoverUrl : (fallbackMeta != null ? fallbackMeta.CoverUrl : "");
+        int durationMs = fallbackMeta != null ? fallbackMeta.DurationMs : 0;
+
+        if (targetProvider == "tidal")
+        {
+            string tid = targetParsed.TrackId ?? "";
+            MusicTrack t = !string.IsNullOrEmpty(tid) ? GetTidalTrackById(tid, settings) : null;
+            if (t == null)
+            {
+                t = new MusicTrack
+                {
+                    TrackId = tid,
+                    Provider = "tidal",
+                    Title = !string.IsNullOrWhiteSpace(title) ? title : ("Tidal Track #" + tid),
+                    Artist = !string.IsNullOrWhiteSpace(artist) ? artist : "Tidal",
+                    DurationMs = durationMs,
+                    CoverUrl = cover ?? "",
+                    Uri = !string.IsNullOrEmpty(tid) ? ("tidal://track/" + tid) : targetUrl,
+                    ExternalUrl = targetUrl
+                };
+            }
+            t.SourceProvider = sourceProvider ?? "";
+            return t;
+        }
+
+        if (targetProvider == "apple")
+        {
+            string aid = targetParsed.TrackId ?? "";
+            MusicTrack a = !string.IsNullOrEmpty(aid) ? GetAppleMusicTrackById(aid, targetUrl) : null;
+            if (a == null)
+            {
+                a = new MusicTrack
+                {
+                    TrackId = aid,
+                    Provider = "apple",
+                    Title = !string.IsNullOrWhiteSpace(title) ? title : ("Apple Music Track #" + aid),
+                    Artist = !string.IsNullOrWhiteSpace(artist) ? artist : "Apple Music",
+                    DurationMs = durationMs,
+                    CoverUrl = cover ?? "",
+                    Uri = targetUrl,
+                    ExternalUrl = targetUrl
+                };
+            }
+            a.SourceProvider = sourceProvider ?? "";
+            return a;
+        }
+
+        if (targetProvider == "amazon")
+        {
+            return new MusicTrack
+            {
+                TrackId = targetParsed.TrackId ?? "",
+                Provider = "amazon",
+                SourceProvider = sourceProvider ?? "",
+                Title = !string.IsNullOrWhiteSpace(title) ? title : "Amazon Music Track",
+                Artist = !string.IsNullOrWhiteSpace(artist) ? artist : "Amazon Music",
+                DurationMs = durationMs,
+                CoverUrl = cover ?? "",
+                Uri = targetUrl,
+                ExternalUrl = targetUrl
+            };
+        }
+
+        if (targetProvider == "youtube")
+        {
+            string yid = targetParsed.TrackId ?? "";
+            MusicTrack y = !string.IsNullOrEmpty(yid) ? GetYouTubeTrackById(yid, settings) : null;
+            if (y == null)
+            {
+                y = new MusicTrack
+                {
+                    TrackId = yid,
+                    Provider = "youtube",
+                    Title = !string.IsNullOrWhiteSpace(title) ? title : ("YouTube Track (" + yid + ")"),
+                    Artist = !string.IsNullOrWhiteSpace(artist) ? artist : "YouTube Music",
+                    DurationMs = durationMs,
+                    CoverUrl = cover ?? "",
+                    Uri = targetUrl,
+                    ExternalUrl = targetUrl
+                };
+            }
+            else
+            {
+                y.ExternalUrl = targetUrl;
+                y.Uri = targetUrl;
+            }
+            y.SourceProvider = sourceProvider ?? "";
+            return y;
+        }
+
+        return null;
+    }
+
+    // --- UNIVERSAL RESOLVER & CROSS-RESOLUTION ---
+    private MusicTrack ResolveMusicTrack(string rawInput, PluginSettings settings, out bool rejectedUnresolvedTarget)
+    {
+        rejectedUnresolvedTarget = false;
         ParsedMusicLink parsed = ParseMusicInput(rawInput);
         LogDebug("ResolveMusicTrack input='" + SanitizeLogText(rawInput ?? "") + "' (len=" + (rawInput != null ? rawInput.Length : 0) +
             ") -> provider=" + (parsed.Provider ?? "") + ", trackId=" + (parsed.TrackId ?? "") +
@@ -3359,27 +3638,24 @@ public class CPHInline
         if (string.IsNullOrEmpty(parsed.Query) && string.IsNullOrEmpty(parsed.TrackId))
             return null;
 
-        bool isExternalLinkProvider = parsed.Provider == "youtube" || parsed.Provider == "tidal" ||
-                                      parsed.Provider == "apple" || parsed.Provider == "amazon";
+        string targetProvider = GetEffectiveTargetProvider(settings);
+        bool isLinkProvider = parsed.Provider == "spotify" || parsed.Provider == "youtube" ||
+                              parsed.Provider == "tidal" || parsed.Provider == "apple" || parsed.Provider == "amazon";
         OdesliLookupResult odesli = null;
 
-        // Stage 1: Songlink / Odesli exact 1:1 platform mapping to Spotify
-        if (isExternalLinkProvider &&
-            settings.CrossResolveToSpotify &&
-            settings.SpotifyEnabled &&
+        // Stage 1: Songlink / Odesli exact 1:1 platform mapping to configured target player
+        if (isLinkProvider &&
+            !string.IsNullOrEmpty(targetProvider) &&
+            parsed.Provider != targetProvider &&
             settings.UseOdesliCrossResolve &&
             !string.IsNullOrEmpty(parsed.OriginalUrl))
         {
             odesli = TryLookupOdesli(parsed.OriginalUrl);
-            if (odesli != null && !string.IsNullOrEmpty(odesli.SpotifyTrackId))
+            MusicTrack mapped = BuildTrackFromOdesliTarget(odesli, targetProvider, parsed.Provider, null, settings);
+            if (mapped != null)
             {
-                MusicTrack exactSp = GetSpotifyTrackById(odesli.SpotifyTrackId, settings);
-                if (exactSp != null)
-                {
-                    exactSp.SourceProvider = parsed.Provider;
-                    LogDebug("Odesli exact cross-resolve [" + parsed.Provider + " -> spotify] track " + exactSp.TrackId);
-                    return exactSp;
-                }
+                LogDebug("Odesli exact cross-resolve [" + parsed.Provider + " -> " + targetProvider + "] track " + mapped.TrackId);
+                return mapped;
             }
         }
 
@@ -3393,8 +3669,9 @@ public class CPHInline
                 {
                     TrackId = parsed.TrackId,
                     Provider = "spotify",
-                    Title = "Spotify Track (" + parsed.TrackId + ")",
-                    Artist = "Spotify",
+                    Title = (odesli != null && !string.IsNullOrWhiteSpace(odesli.Title)) ? odesli.Title : ("Spotify Track (" + parsed.TrackId + ")"),
+                    Artist = (odesli != null && !string.IsNullOrWhiteSpace(odesli.Artist)) ? odesli.Artist : "Spotify",
+                    CoverUrl = odesli != null ? (odesli.CoverUrl ?? "") : "",
                     Uri = "spotify:track:" + parsed.TrackId,
                     ExternalUrl = parsed.OriginalUrl
                 };
@@ -3456,17 +3733,37 @@ public class CPHInline
         }
         else
         {
-            // Plain text search: Spotify first if connected, then YouTube Data API v3
-            if (settings.SpotifyEnabled)
+            // Plain text search: Spotify first if target is spotify/auto, otherwise key-free iTunes Search API + Odesli
+            if ((targetProvider == "spotify" || string.IsNullOrEmpty(targetProvider)) && settings.SpotifyEnabled)
                 resolved = SearchSpotifyTrack(parsed.Query, settings);
+            if (resolved == null && targetProvider == "youtube" && settings.YouTubeEnabled)
+                resolved = SearchYouTubeTrack(parsed.Query, settings);
+            if (resolved == null)
+                resolved = SearchItunesTrack(parsed.Query);
             if (resolved == null && settings.YouTubeEnabled)
                 resolved = SearchYouTubeTrack(parsed.Query, settings);
+
+            // If text search found an Apple/YouTube track and target is another provider, translate via Odesli
+            if (resolved != null &&
+                !string.IsNullOrEmpty(targetProvider) &&
+                resolved.Provider != targetProvider &&
+                settings.UseOdesliCrossResolve &&
+                !string.IsNullOrEmpty(resolved.ExternalUrl))
+            {
+                OdesliLookupResult textOdesli = TryLookupOdesli(resolved.ExternalUrl);
+                MusicTrack mapped = BuildTrackFromOdesliTarget(textOdesli, targetProvider, resolved.Provider, resolved, settings);
+                if (mapped != null)
+                {
+                    LogDebug("Text search -> Odesli cross-resolve [" + resolved.Provider + " -> " + targetProvider + "] '" + mapped.GetDisplayLabel() + "'");
+                    return mapped;
+                }
+            }
         }
 
         // Stage 2 + 3: Verified Spotify Cross-Resolution (Normalized Title/Artist + Top-5 Confidence Scoring)
         if (resolved != null &&
+            targetProvider == "spotify" &&
             resolved.Provider != "spotify" &&
-            settings.CrossResolveToSpotify &&
             settings.SpotifyEnabled)
         {
             bool isPlaceholder = string.IsNullOrWhiteSpace(resolved.Title) ||
@@ -3486,13 +3783,17 @@ public class CPHInline
                     return spMatch;
                 }
             }
+        }
 
-            if (settings.RejectUnresolvedSpotifyFallback)
-            {
-                rejectedUnresolvedSpotify = true;
-                LogDebug("Rejected unresolved cross-provider track '" + resolved.GetDisplayLabel() + "' (RejectUnresolvedSpotifyFallback=true).");
-                return null;
-            }
+        // Uniform rejection for any configured target provider when cross-resolve failed
+        if (resolved != null &&
+            !string.IsNullOrEmpty(targetProvider) &&
+            resolved.Provider != targetProvider &&
+            settings.RejectUnresolvedSpotifyFallback)
+        {
+            rejectedUnresolvedTarget = true;
+            LogDebug("Rejected unresolved cross-provider track '" + resolved.GetDisplayLabel() + "' for target '" + targetProvider + "' (RejectUnresolvedSpotifyFallback=true).");
+            return null;
         }
 
         return resolved;
@@ -3813,6 +4114,36 @@ while ($true) {
         return false;
     }
 
+    public static string BuildTrackLaunchUri(MusicTrack track, string launchMode)
+    {
+        if (track == null) return "";
+        string mode = NormalizeDeepLinkLaunchMode(launchMode);
+        string ext = (track.ExternalUrl ?? "").Trim();
+        string uri = (track.Uri ?? "").Trim();
+        string provider = (track.Provider ?? "").Trim().ToLowerInvariant();
+
+        if (mode == "web")
+        {
+            if (ext.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                return ext;
+            if (provider == "tidal" && !string.IsNullOrEmpty(track.TrackId))
+                return "https://listen.tidal.com/track/" + track.TrackId;
+            if (provider == "spotify" && !string.IsNullOrEmpty(track.TrackId))
+                return "https://open.spotify.com/track/" + track.TrackId;
+            return uri;
+        }
+
+        // "app" mode (Desktop-App Deep-Link with https fallback)
+        if (provider == "tidal" && !string.IsNullOrEmpty(track.TrackId))
+            return "tidal://track/" + track.TrackId;
+        if (provider == "apple" && ext.StartsWith("https://music.apple.com/", StringComparison.OrdinalIgnoreCase))
+            return "music://" + ext.Substring("https://".Length);
+        if (provider == "spotify" && !string.IsNullOrEmpty(track.TrackId))
+            return "spotify:track:" + track.TrackId;
+
+        return !string.IsNullOrEmpty(uri) ? uri : ext;
+    }
+
     private bool TryDispatchQueueEntryToPlayer(QueueEntry entry, PluginSettings settings)
     {
         if (entry == null || entry.Track == null) return false;
@@ -3826,14 +4157,37 @@ while ($true) {
             }
         }
 
-        if (settings.OpenDeepLinkOnSmtcAdvance && !string.IsNullOrEmpty(entry.Track.Uri))
+        string launchCandidate = BuildTrackLaunchUri(entry.Track, settings.DeepLinkLaunchMode);
+        if (settings.OpenDeepLinkOnSmtcAdvance && !string.IsNullOrEmpty(launchCandidate))
         {
-            if (TryNormalizeSafePlaybackDeepLink(entry.Track.Uri, out string safeUri))
+            if (TryNormalizeSafePlaybackDeepLink(launchCandidate, out string safeUri))
             {
                 try
                 {
                     Process.Start(new ProcessStartInfo { FileName = safeUri, UseShellExecute = true });
                     entry.DispatchedToPlayer = true;
+
+                    if (settings.SmtcAutoPlayAfterDeepLink && settings.SmtcEnabled)
+                    {
+                        ThreadPool.QueueUserWorkItem(_ =>
+                        {
+                            try
+                            {
+                                Thread.Sleep(1500);
+                                bool playing = false;
+                                lock (StateLock)
+                                {
+                                    playing = LatestSmtcState != null && LatestSmtcState.IsPlaying;
+                                }
+                                if (!playing)
+                                {
+                                    EnsureSmtcBridgeRunning(settings);
+                                    SendSmtcCommand("PLAY");
+                                }
+                            }
+                            catch { }
+                        });
+                    }
                     return true;
                 }
                 catch { }
@@ -5828,7 +6182,7 @@ while ($true) {
                             <TextBlock Text=""&#127911; SPOTIFY (OAUTH2 PKCE + CONNECT)"" Style=""{StaticResource SectionTitle}""/>
                             <CheckBox x:Name=""ChkSpotifyEnabled"" Content=""Spotify Web API &amp; Connect aktivieren"" Style=""{StaticResource DarkCheckBox}""/>
                             <CheckBox x:Name=""ChkCrossResolveSpotify"" Content=""YouTube / Tidal / Apple / Amazon automatisch auf Spotify auflösen"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,2,0,4""/>
-                            <CheckBox x:Name=""ChkRejectUnresolvedSpotify"" Content=""Requests ablehnen, wenn kein eindeutiger Spotify-Treffer gefunden wird"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,6""/>
+                            <CheckBox x:Name=""ChkRejectUnresolvedSpotify"" Content=""Requests ablehnen, wenn kein eindeutiger Treffer im Ziel-Player gefunden wird"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,6""/>
                             <TextBlock Text=""Spotify-Matching-Strenge (Fallback-Suche)"" Style=""{StaticResource FieldLabel}""/>
                             <ComboBox x:Name=""CmbSpotifyMatchStrictness"" Style=""{StaticResource DarkComboBox}"" Margin=""0,0,0,8"">
                                 <ComboBoxItem Tag=""balanced"" Content=""Ausgewogen (0.55) — empfohlen""/>
@@ -5939,9 +6293,15 @@ while ($true) {
                             <CheckBox x:Name=""ChkSmtcEnabled"" Content=""Windows SMTC Bridge aktivieren (Tidal, Amazon, Apple, YTM, Browser)"" Style=""{StaticResource DarkCheckBox}""/>
                             <CheckBox x:Name=""ChkAmazonEnabled"" Content=""Amazon Music Links &amp; SMTC-Erkennung aktivieren"" Style=""{StaticResource DarkCheckBox}""/>
                             <CheckBox x:Name=""ChkAppleEnabled"" Content=""Apple Music Links (iTunes Lookup) &amp; SMTC-Erkennung aktivieren"" Style=""{StaticResource DarkCheckBox}""/>
-                            <CheckBox x:Name=""ChkOpenDeepLink"" Content=""Bei SMTC-Queue-Wechsel Deep-Link/URL öffnen"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,2,0,8""/>
-                            <TextBlock Text=""Ziel-Player-Modus"" Style=""{StaticResource FieldLabel}""/>
+                            <CheckBox x:Name=""ChkOpenDeepLink"" Content=""Bei SMTC-Queue-Wechsel Deep-Link/URL öffnen"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,2,0,4""/>
+                            <CheckBox x:Name=""ChkSmtcAutoPlay"" Content=""Nach Deep-Link-Öffnung SMTC-Play-Impuls senden (1,5s, falls pausiert)"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,0,0,8""/>
+                            <TextBlock Text=""Bevorzugter Ziel-Player (Cross-Resolve &amp; Wiedergabe)"" Style=""{StaticResource FieldLabel}""/>
                             <ComboBox x:Name=""CmbTargetPlayerMode"" Style=""{StaticResource DarkComboBox}"" Margin=""0,0,0,8""/>
+                            <TextBlock Text=""Start-Methode für Nicht-Spotify-Player (Tidal, Apple, Amazon, YTM)"" Style=""{StaticResource FieldLabel}""/>
+                            <ComboBox x:Name=""CmbDeepLinkLaunchMode"" Style=""{StaticResource DarkComboBox}"" Margin=""0,0,0,8"">
+                                <ComboBoxItem Content=""Desktop-App Deep-Link (mit Web-Fallback)"" Tag=""app""/>
+                                <ComboBoxItem Content=""Web-Player im Standard-Browser"" Tag=""web""/>
+                            </ComboBox>
                             <TextBlock Text=""SMTC App-Filter (kommagetrennt)"" Style=""{StaticResource FieldLabel}""/>
                             <TextBox x:Name=""TxtSmtcFilter"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
                             <TextBlock Text=""OAuth Callback-Port (127.0.0.1)"" Style=""{StaticResource FieldLabel}""/>
@@ -6279,7 +6639,9 @@ while ($true) {
         var chkAmazonEnabled = (CheckBox)win.FindName("ChkAmazonEnabled");
         var chkAppleEnabled = (CheckBox)win.FindName("ChkAppleEnabled");
         var chkOpenDeepLink = (CheckBox)win.FindName("ChkOpenDeepLink");
+        var chkSmtcAutoPlay = (CheckBox)win.FindName("ChkSmtcAutoPlay");
         var cmbTargetPlayerMode = (ComboBox)win.FindName("CmbTargetPlayerMode");
+        var cmbDeepLinkLaunchMode = (ComboBox)win.FindName("CmbDeepLinkLaunchMode");
         var txtSmtcFilter = (TextBox)win.FindName("TxtSmtcFilter");
         var txtOAuthPort = (TextBox)win.FindName("TxtOAuthPort");
 
@@ -6333,7 +6695,7 @@ while ($true) {
                 roleCombos[c].Items.Add(roleItems[r]);
         }
 
-        string[] targetModes = new string[] { "auto", "spotify", "smtc" };
+        string[] targetModes = new string[] { "auto", "spotify", "tidal", "apple_music", "amazon_music", "youtube_music", "smtc" };
         for (int m = 0; m < targetModes.Length; m++) cmbTargetPlayerMode.Items.Add(targetModes[m]);
 
         string[] langs = new string[] { "de", "en", "es", "fr", "pt-br", "tr", "nl", "pl", "custom" };
@@ -6551,7 +6913,10 @@ while ($true) {
             chkAmazonEnabled.IsChecked = working.AmazonMusicEnabled;
             chkAppleEnabled.IsChecked = working.AppleMusicEnabled;
             chkOpenDeepLink.IsChecked = working.OpenDeepLinkOnSmtcAdvance;
-            cmbTargetPlayerMode.SelectedItem = working.TargetPlayerMode;
+            chkSmtcAutoPlay.IsChecked = working.SmtcAutoPlayAfterDeepLink;
+            cmbTargetPlayerMode.SelectedItem = NormalizeTargetPlayerMode(working.TargetPlayerMode);
+            string launchModeNorm = NormalizeDeepLinkLaunchMode(working.DeepLinkLaunchMode);
+            cmbDeepLinkLaunchMode.SelectedIndex = launchModeNorm == "web" ? 1 : 0;
             txtSmtcFilter.Text = working.SmtcAppFilterCsv ?? "";
             txtOAuthPort.Text = working.OAuthCallbackPort.ToString(CultureInfo.InvariantCulture);
             string liveRedirect = "Redirect-URI: http://127.0.0.1:" + working.OAuthCallbackPort.ToString(CultureInfo.InvariantCulture) + "/callback";
@@ -6622,7 +6987,10 @@ while ($true) {
             working.AmazonMusicEnabled = chkAmazonEnabled.IsChecked == true;
             working.AppleMusicEnabled = chkAppleEnabled.IsChecked == true;
             working.OpenDeepLinkOnSmtcAdvance = chkOpenDeepLink.IsChecked == true;
-            working.TargetPlayerMode = Convert.ToString(cmbTargetPlayerMode.SelectedItem ?? "auto");
+            working.SmtcAutoPlayAfterDeepLink = chkSmtcAutoPlay.IsChecked == true;
+            working.TargetPlayerMode = NormalizeTargetPlayerMode(Convert.ToString(cmbTargetPlayerMode.SelectedItem ?? "auto"));
+            if (cmbDeepLinkLaunchMode.SelectedItem is ComboBoxItem launchCbi && launchCbi.Tag is string launchTag)
+                working.DeepLinkLaunchMode = NormalizeDeepLinkLaunchMode(launchTag);
             working.SmtcAppFilterCsv = txtSmtcFilter.Text ?? "";
             if (int.TryParse(txtOAuthPort.Text, out int op)) working.OAuthCallbackPort = op;
 

@@ -154,6 +154,7 @@ namespace System.Windows.Controls
 
     public class ComboBox : FrameworkElement
     {
+        public string DisplayMemberPath { get; set; }
         public List<object> Items { get; } = new List<object>();
         public object SelectedItem { get; set; }
         public int SelectedIndex { get; set; } = -1;

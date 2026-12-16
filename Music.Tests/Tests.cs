@@ -240,6 +240,29 @@ public static class Program
             Assert(taggedTrack.GetProviderTag() == "SPOTIFY \u2190 YOUTUBE", "GetProviderTag shows cross-resolve origin [SPOTIFY <- YOUTUBE]");
             var directTrack = new CPHInline.MusicTrack { Provider = "spotify" };
             Assert(directTrack.GetProviderTag() == "SPOTIFY", "GetProviderTag shows plain [SPOTIFY] for direct links");
+
+            // 7. Multi-Target Player (Tidal, Apple Music, Amazon Music, YouTube Music) & Deep-Link Launch Modes
+            string multiOdesli = "{\"entityUniqueId\":\"YOUTUBE_VIDEO::gCYcHz2k5x0\",\"linksByPlatform\":{\"tidal\":{\"url\":\"https://listen.tidal.com/track/251380837\"},\"appleMusic\":{\"url\":\"https://music.apple.com/de/album/animals/1440857781?i=1440857786\"},\"amazonMusic\":{\"url\":\"https://music.amazon.com/albums/B00F0V0X1Y\"},\"youtubeMusic\":{\"url\":\"https://music.youtube.com/watch?v=gCYcHz2k5x0\"}},\"entitiesByUniqueId\":{\"YOUTUBE_VIDEO::gCYcHz2k5x0\":{\"title\":\"Animals\",\"artistName\":\"Martin Garrix\"}}}";
+            var multiParsed = CPHInline.ParseOdesliResponse(multiOdesli);
+            Assert(multiParsed != null && multiParsed.GetUrlForProvider("tidal") == "https://listen.tidal.com/track/251380837", "Odesli extracts Tidal URL");
+            Assert(multiParsed != null && multiParsed.GetUrlForProvider("apple") == "https://music.apple.com/de/album/animals/1440857781?i=1440857786", "Odesli extracts Apple Music URL");
+            Assert(multiParsed != null && multiParsed.GetUrlForProvider("amazon") == "https://music.amazon.com/albums/B00F0V0X1Y", "Odesli extracts Amazon Music URL");
+            Assert(multiParsed != null && multiParsed.GetUrlForProvider("youtube") == "https://music.youtube.com/watch?v=gCYcHz2k5x0", "Odesli extracts YouTube Music URL");
+
+            var tidalSettings = new CPHInline.PluginSettings { TargetPlayerMode = "tidal" };
+            Assert(CPHInline.GetEffectiveTargetProvider(tidalSettings) == "tidal", "TargetPlayerMode=tidal resolves to tidal");
+            var appleSettings = new CPHInline.PluginSettings { TargetPlayerMode = "apple_music" };
+            Assert(CPHInline.GetEffectiveTargetProvider(appleSettings) == "apple", "TargetPlayerMode=apple_music resolves to apple");
+
+            var tidalTrack = new CPHInline.MusicTrack { Provider = "tidal", TrackId = "251380837", ExternalUrl = "https://listen.tidal.com/track/251380837" };
+            Assert(CPHInline.BuildTrackLaunchUri(tidalTrack, "app") == "tidal://track/251380837", "BuildTrackLaunchUri app mode uses tidal://");
+            Assert(CPHInline.BuildTrackLaunchUri(tidalTrack, "web") == "https://listen.tidal.com/track/251380837", "BuildTrackLaunchUri web mode uses https://listen.tidal.com");
+
+            var appleTrack = new CPHInline.MusicTrack { Provider = "apple", TrackId = "1440857786", ExternalUrl = "https://music.apple.com/de/album/animals/1440857781?i=1440857786" };
+            string appleAppUri = CPHInline.BuildTrackLaunchUri(appleTrack, "app");
+            Assert(appleAppUri == "music://music.apple.com/de/album/animals/1440857781?i=1440857786", "BuildTrackLaunchUri app mode uses music:// for Apple Music");
+            Assert(CPHInline.TryNormalizeSafePlaybackDeepLink(appleAppUri, out _), "TryNormalizeSafePlaybackDeepLink allows music://music.apple.com/");
+            Assert(!CPHInline.TryNormalizeSafePlaybackDeepLink("music://evil.example.com/payload", out _), "TryNormalizeSafePlaybackDeepLink blocks untrusted music:// host");
         }
         finally
         {
