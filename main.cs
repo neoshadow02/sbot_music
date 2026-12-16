@@ -465,6 +465,14 @@ public class CPHInline
     private static DateTime CachedSettingsWriteUtc = DateTime.MinValue;
     private static string CachedSettingsPath = "";
 
+    // Once-flags & thread-safe runtime guards
+    private static bool PluginDirsInitialized = false;
+    private static readonly Dictionary<string, DateTime> UserLastAttemptUtc = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+    private static DateTime LastSmtcStartUtc = DateTime.MinValue;
+    private static readonly object TokenRefreshLock = new object();
+    private static string LastBroadcastSignature = "";
+    private static DateTime LastBroadcastSentUtc = DateTime.MinValue;
+
     private static List<QueueEntry> QueueItems = new List<QueueEntry>();
     private static bool QueueLoaded = false;
     private static NowPlayingState CurrentNowPlaying = new NowPlayingState();
@@ -782,12 +790,15 @@ public class CPHInline
 
     protected virtual void EnsurePluginDirectoryAndReadmeLink()
     {
+        if (PluginDirsInitialized) return;
         try
         {
             string pluginDir = GetPluginDirectory();
             Directory.CreateDirectory(pluginDir);
             Directory.CreateDirectory(GetDataDirectory());
             Directory.CreateDirectory(GetUpdatesDirectory());
+
+            PluginDirsInitialized = true;
 
             string lnkPath = Path.Combine(pluginDir, PluginReadmeLinkFileName);
             string urlPath = Path.Combine(pluginDir, PluginReadmeUrlFallbackFileName);
@@ -2294,7 +2305,8 @@ public class CPHInline
                         using (Stream errStream = errResp.GetResponseStream())
                         using (var sr = new StreamReader(errStream, Encoding.UTF8))
                         {
-                            string errBody = sr.ReadToEnd();
+                            char[] errBuf = new char[2048];
+                            string errBody = new string(errBuf, 0, sr.ReadBlock(errBuf, 0, errBuf.Length));
                             LogDebug("HTTP " + statusCode + " (" + uri.Host + ")" +
                                 (LastHttpRetryAfterSeconds > 0 ? " [Retry-After: " + LastHttpRetryAfterSeconds + "s]" : "") +
                                 ": " + SanitizeLogText(errBody));
@@ -2643,6 +2655,14 @@ public class CPHInline
     }
 
     private string EnsureOAuthAccessToken(string secretFileName, string configuredClientId, string tokenEndpoint, string tokenHost)
+    {
+        lock (TokenRefreshLock)
+        {
+            return EnsureOAuthAccessTokenLocked(secretFileName, configuredClientId, tokenEndpoint, tokenHost);
+        }
+    }
+
+    private string EnsureOAuthAccessTokenLocked(string secretFileName, string configuredClientId, string tokenEndpoint, string tokenHost)
     {
         OAuthTokenData token = LoadOAuthToken(secretFileName);
         if (token == null) return "";
@@ -4047,6 +4067,15 @@ while ($running) {
         {
             if (SmtcBridgeRunning && SmtcBridgeProcess != null && !SmtcBridgeProcess.HasExited)
                 return;
+            if (IsDisposing || (GetUtcNow() - LastSmtcStartUtc).TotalSeconds < 30)
+                return;
+            LastSmtcStartUtc = GetUtcNow();
+            if (SmtcBridgeProcess != null)
+            {
+                SmtcBridgeStdin = null;
+                try { SmtcBridgeProcess.Dispose(); } catch { }
+                SmtcBridgeProcess = null;
+            }
 
             try
             {
@@ -4371,12 +4400,29 @@ while ($running) {
                 updatedAtUtc = GetUtcNow().ToString("o", CultureInfo.InvariantCulture)
             };
 
+            // Skip redundant MUSIC_STATE broadcasts; send heartbeat every 30s for newly connected overlays
+            string signature = JsonConvert.SerializeObject(new
+            {
+                stateObj.hasTrack, stateObj.isPlaying, stateObj.title, stateObj.artist, stateObj.album,
+                stateObj.provider, stateObj.trackId, stateObj.positionMs, stateObj.durationMs,
+                stateObj.requestedBy, stateObj.queueEnabled, stateObj.queueCount, stateObj.upNext,
+                coverLength = stateObj.coverUrl.Length
+            });
+            lock (StateLock)
+            {
+                if (eventName == "MUSIC_STATE" && signature == LastBroadcastSignature &&
+                    (GetUtcNow() - LastBroadcastSentUtc).TotalSeconds < 30)
+                    return;
+                LastBroadcastSignature = signature;
+                LastBroadcastSentUtc = GetUtcNow();
+            }
+
             string json = JsonConvert.SerializeObject(stateObj, Formatting.None);
-            SetVar(VarStateJson, json);
-            SetVar(VarCurrentTitle, np != null ? (np.Title ?? "") : "");
-            SetVar(VarCurrentArtist, np != null ? (np.Artist ?? "") : "");
-            SetVar(VarCurrentProvider, np != null ? (np.Provider ?? "") : "");
-            SetVarBool(VarIsPlaying, np != null && np.IsPlaying);
+            SetVar(VarStateJson, json, true);
+            SetVar(VarCurrentTitle, np != null ? (np.Title ?? "") : "", false);
+            SetVar(VarCurrentArtist, np != null ? (np.Artist ?? "") : "", false);
+            SetVar(VarCurrentProvider, np != null ? (np.Provider ?? "") : "", false);
+            SetVarBool(VarIsPlaying, np != null && np.IsPlaying, false);
             SetVarInt(VarQueueCount, qCount);
             SetVarBool(VarQueueEnabled, settings != null && settings.QueueEnabled);
 
@@ -4401,6 +4447,30 @@ while ($running) {
                 return raw.Substring(cmd.Length).Trim();
         }
         return raw;
+    }
+
+    private bool TryReserveRequestAttempt(string userId, string userName, PluginSettings settings)
+    {
+        string key = !string.IsNullOrEmpty(userId) ? userId : (userName ?? "");
+        lock (StateLock)
+        {
+            DateTime now = GetUtcNow();
+            int wait = settings.UserCooldownSec;
+            if (wait > 0 && !string.IsNullOrEmpty(key))
+            {
+                if (UserLastAttemptUtc.TryGetValue(key, out DateTime lastAttempt) && (now - lastAttempt).TotalSeconds < wait)
+                    return false;
+                if (UserLastRequestUtc.TryGetValue(key, out DateTime lastReq) && (now - lastReq).TotalSeconds < wait)
+                    return false;
+            }
+            if (settings.GlobalCooldownSec > 0 && LastGlobalRequestUtc != DateTime.MinValue &&
+                (now - LastGlobalRequestUtc).TotalSeconds < settings.GlobalCooldownSec)
+                return false;
+            if (UserLastAttemptUtc.Count >= 1000) UserLastAttemptUtc.Clear();
+            if (!string.IsNullOrEmpty(key))
+                UserLastAttemptUtc[key] = now;
+            return true;
+        }
     }
 
     public bool HandleSongRequest()
@@ -4442,6 +4512,14 @@ while ($running) {
                 return true;
             }
 
+            string userId = GetArgString("userId");
+            if (!TryReserveRequestAttempt(userId, userName, settings))
+            {
+                if (isReward && settings.AutoRefundFailedRewards) TryCancelTwitchRedemption();
+                SafeSendMessage(Msg("MsgCooldownActive", lang).Replace("%user%", SanitizeUserName(userName)));
+                return true;
+            }
+
             MusicTrack track = ResolveMusicTrack(rawInput, settings, out bool rejectedUnresolvedSpotify);
             if (track == null)
             {
@@ -4451,7 +4529,6 @@ while ($running) {
                 return true;
             }
 
-            string userId = GetArgString("userId");
             if (!TryEnqueueTrack(track, userName, userId, settings, out QueueEntry entry, out int pos, out string errKey))
             {
                 if (isReward && settings.AutoRefundFailedRewards) TryCancelTwitchRedemption();
