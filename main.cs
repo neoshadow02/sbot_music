@@ -3899,8 +3899,18 @@ while ($running) {
         $artist = if ($null -ne $props) { [string]$props.Artist } else { '' }
         $album = if ($null -ne $props) { [string]$props.AlbumTitle } else { '' }
         $isPlaying = ($null -ne $pb -and [string]$pb.PlaybackStatus -eq 'Playing')
-        $posMs = if ($null -ne $tl) { [int]$tl.Position.TotalMilliseconds } else { 0 }
         $durMs = if ($null -ne $tl) { [int]$tl.EndTime.TotalMilliseconds } else { 0 }
+        $posMs = 0
+        if ($null -ne $tl) {
+            $basePos = $tl.Position.TotalMilliseconds
+            if ($isPlaying -and $tl.LastUpdatedTime.Year -gt 2000) {
+                $elapsed = ([DateTimeOffset]::UtcNow - $tl.LastUpdatedTime).TotalMilliseconds
+                if ($elapsed -gt 0 -and $elapsed -lt 86400000) { $basePos += $elapsed }
+            }
+            if ($durMs -gt 0 -and $basePos -gt $durMs) { $basePos = $durMs }
+            if ($basePos -lt 0) { $basePos = 0 }
+            $posMs = [int]$basePos
+        }
 
         $coverKey = $appId + '|' + $title + '|' + $artist
         if ($coverKey -ne $lastCoverKey) {
