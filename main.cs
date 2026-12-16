@@ -1795,7 +1795,7 @@ public class CPHInline
         string s = StripControlChars(raw ?? "").Trim();
         if (string.IsNullOrEmpty(s) || s.Length > 1500000)
             return "";
-        if (!Regex.IsMatch(s, @"^data:image/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$", RegexOptions.IgnoreCase, RegexTimeout))
+        if (!Regex.IsMatch(s, @"^data:image/(?:png|jpeg|jpg|webp|gif|bmp);base64,[A-Za-z0-9+/=]+$", RegexOptions.IgnoreCase, RegexTimeout))
             return "";
         return s;
     }
@@ -3957,7 +3957,13 @@ while ($running) {
                             $netStream.CopyTo($ms)
                             $bytes = $ms.ToArray()
                             if ($bytes.Length -gt 0) {
-                                $mime = if ([string]::IsNullOrEmpty($stream.ContentType)) { 'image/jpeg' } else { [string]$stream.ContentType }
+                                $mime = [string]$stream.ContentType
+                                if ([string]::IsNullOrWhiteSpace($mime) -or -not ($mime -match '^image/(png|jpeg|jpg|webp|gif|bmp)$')) {
+                                    if ($bytes.Length -ge 4 -and $bytes[0] -eq 0x89 -and $bytes[1] -eq 0x50 -and $bytes[2] -eq 0x4E -and $bytes[3] -eq 0x47) { $mime = 'image/png' }
+                                    elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0x42 -and $bytes[1] -eq 0x4D) { $mime = 'image/bmp' }
+                                    elseif ($bytes.Length -ge 4 -and $bytes[0] -eq 0x47 -and $bytes[1] -eq 0x49 -and $bytes[2] -eq 0x46) { $mime = 'image/gif' }
+                                    else { $mime = 'image/jpeg' }
+                                }
                                 $lastCoverB64 = 'data:' + $mime + ';base64,' + [Convert]::ToBase64String($bytes)
                             }
                             $ms.Dispose()
