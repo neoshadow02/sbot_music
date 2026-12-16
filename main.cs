@@ -489,6 +489,7 @@ public class CPHInline
     private const int SpotifyRateLimitBackoffSec = 60;
     private static DateTime LastSpotifyPollUtc = DateTime.MinValue;
     private static DateTime SpotifyRateLimitedUntilUtc = DateTime.MinValue;
+    private static int LastHttpRetryAfterSeconds = 0;
     private static NowPlayingState LastSpotifyPollState = null;
     private static System.Threading.Timer BackgroundSyncTimer;
     private static int BackgroundSyncInFlight = 0;
@@ -2261,11 +2262,21 @@ public class CPHInline
                     }
                     try
                     {
+                        LastHttpRetryAfterSeconds = 0;
+                        string retryAfterRaw = errResp.Headers["Retry-After"];
+                        if (!string.IsNullOrWhiteSpace(retryAfterRaw) &&
+                            int.TryParse(retryAfterRaw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int raSec) &&
+                            raSec > 0)
+                        {
+                            LastHttpRetryAfterSeconds = Math.Min(raSec, 86400);
+                        }
                         using (Stream errStream = errResp.GetResponseStream())
                         using (var sr = new StreamReader(errStream, Encoding.UTF8))
                         {
                             string errBody = sr.ReadToEnd();
-                            LogDebug("HTTP " + statusCode + " (" + uri.Host + "): " + SanitizeLogText(errBody));
+                            LogDebug("HTTP " + statusCode + " (" + uri.Host + ")" +
+                                (LastHttpRetryAfterSeconds > 0 ? " [Retry-After: " + LastHttpRetryAfterSeconds + "s]" : "") +
+                                ": " + SanitizeLogText(errBody));
                         }
                     }
                     catch { }
@@ -2816,12 +2827,16 @@ public class CPHInline
                 ProviderHttpTimeoutMs, MaxProviderJsonBytes, out int sc);
             if (sc == 429)
             {
+                int retryAfterSec = LastHttpRetryAfterSeconds;
+                int backoffSec = retryAfterSec > 0
+                    ? Math.Max(SpotifyRateLimitBackoffSec, retryAfterSec)
+                    : SpotifyRateLimitBackoffSec;
                 lock (StateLock)
                 {
-                    SpotifyRateLimitedUntilUtc = GetUtcNow().AddSeconds(SpotifyRateLimitBackoffSec);
+                    SpotifyRateLimitedUntilUtc = GetUtcNow().AddSeconds(backoffSec);
                     LastSpotifyPollState = null;
                 }
-                CPH.LogWarn($"{LogTag} Spotify API HTTP 429 (QUOTA_EXCEEDED) — pausing Spotify polling for {SpotifyRateLimitBackoffSec}s (SMTC fallback active).");
+                CPH.LogWarn($"{LogTag} Spotify API HTTP 429 (QUOTA_EXCEEDED) — pausing Spotify polling for {backoffSec}s (Retry-After={retryAfterSec}s, SMTC fallback active).");
                 return null;
             }
             if (sc == 204 || sc < 200 || sc >= 300 || string.IsNullOrWhiteSpace(json))
@@ -3956,13 +3971,14 @@ while ($true) {
                 var psi = new ProcessStartInfo
                 {
                     FileName = "powershell.exe",
-                    Arguments = "-NoProfile -WindowStyle Hidden -File \"" + GetSmtcBridgeScriptPath() + "\"",
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + GetSmtcBridgeScriptPath() + "\"",
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardOutput = true,
                     RedirectStandardInput = true,
                     RedirectStandardError = true,
-                    StandardOutputEncoding = Encoding.UTF8
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8
                 };
 
                 var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
@@ -3970,6 +3986,15 @@ while ($true) {
                 {
                     if (!string.IsNullOrWhiteSpace(e.Data))
                         ProcessSmtcJsonLine(e.Data);
+                };
+                proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                {
+                    if (!string.IsNullOrWhiteSpace(e.Data))
+                    {
+                        string errLine = SanitizeLogText(e.Data);
+                        lock (SmtcLock) { SmtcBridgeLastError = errLine; }
+                        LogDebug("SMTC bridge stderr: " + errLine);
+                    }
                 };
                 proc.Exited += delegate
                 {
@@ -3982,6 +4007,7 @@ while ($true) {
                 if (proc.Start())
                 {
                     proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
                     SmtcBridgeProcess = proc;
                     SmtcBridgeStdin = proc.StandardInput;
                     SmtcBridgeRunning = true;
@@ -5655,6 +5681,7 @@ while ($true) {
             <Setter Property=""FontSize"" Value=""12""/>
             <Setter Property=""Foreground"" Value=""#D0D0E2""/>
             <Setter Property=""Margin"" Value=""0,0,0,4""/>
+            <Setter Property=""TextWrapping"" Value=""Wrap""/>
         </Style>
 
         <Style x:Key=""MutedHint"" TargetType=""TextBlock"">
@@ -5818,12 +5845,16 @@ while ($true) {
             <Setter Property=""Template"">
                 <Setter.Value>
                     <ControlTemplate TargetType=""CheckBox"">
-                        <StackPanel Orientation=""Horizontal"" VerticalAlignment=""Center"">
-                            <Border x:Name=""Box"" Width=""17"" Height=""17"" CornerRadius=""4"" Background=""#17171E"" BorderBrush=""#4A4A62"" BorderThickness=""1.5"" Margin=""0,0,8,0"">
+                        <Grid VerticalAlignment=""Center"">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width=""Auto""/>
+                                <ColumnDefinition Width=""*""/>
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name=""Box"" Grid.Column=""0"" Width=""17"" Height=""17"" CornerRadius=""4"" Background=""#17171E"" BorderBrush=""#4A4A62"" BorderThickness=""1.5"" Margin=""0,1,8,0"" VerticalAlignment=""Top"">
                                 <TextBlock x:Name=""CheckMark"" Text=""&#10003;"" Foreground=""#FFFFFF"" FontSize=""11"" FontWeight=""Bold"" HorizontalAlignment=""Center"" VerticalAlignment=""Center"" Visibility=""Collapsed""/>
                             </Border>
-                            <ContentPresenter VerticalAlignment=""Center""/>
-                        </StackPanel>
+                            <TextBlock Grid.Column=""1"" Text=""{TemplateBinding Content}"" TextWrapping=""Wrap"" VerticalAlignment=""Center""/>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property=""IsChecked"" Value=""True"">
                                 <Setter TargetName=""Box"" Property=""Background"" Value=""#9146FF""/>
@@ -6886,15 +6917,14 @@ while ($true) {
             pwdSpotifyClientId.Password = spCid;
             txtSpotifyClientId.Text = spCid;
 
-            cmbSpotifyDevice.DisplayMemberPath = "Value";
             cmbSpotifyDevice.Items.Clear();
-            cmbSpotifyDevice.Items.Add(new KeyValuePair<string, string>("", "(Aktives Gerät automatisch)"));
+            cmbSpotifyDevice.Items.Add(new ComboBoxItem { Content = "(Aktives Gerät automatisch)", Tag = "" });
             if (!string.IsNullOrWhiteSpace(working.SpotifyPreferredDeviceId))
             {
                 string devLabel = !string.IsNullOrWhiteSpace(working.SpotifyPreferredDeviceName)
                     ? working.SpotifyPreferredDeviceName
                     : ("Gespeichertes Gerät (" + working.SpotifyPreferredDeviceId + ")");
-                cmbSpotifyDevice.Items.Add(new KeyValuePair<string, string>(working.SpotifyPreferredDeviceId, devLabel));
+                cmbSpotifyDevice.Items.Add(new ComboBoxItem { Content = devLabel, Tag = working.SpotifyPreferredDeviceId });
                 cmbSpotifyDevice.SelectedIndex = 1;
             }
             else
@@ -6975,10 +7005,11 @@ while ($true) {
             if (cmbSpotifyMatchStrictness.SelectedItem is ComboBoxItem strictCbi && strictCbi.Tag is string strictTag)
                 working.SpotifyMatchStrictness = NormalizeSpotifyMatchStrictness(strictTag);
             working.SpotifyClientId = "";
-            if (cmbSpotifyDevice.SelectedItem is KeyValuePair<string, string> devKv)
+            if (cmbSpotifyDevice.SelectedItem is ComboBoxItem devItem)
             {
-                working.SpotifyPreferredDeviceId = devKv.Key ?? "";
-                working.SpotifyPreferredDeviceName = string.IsNullOrEmpty(devKv.Key) ? "" : (devKv.Value ?? "");
+                string devId = Convert.ToString(devItem.Tag ?? "");
+                working.SpotifyPreferredDeviceId = devId;
+                working.SpotifyPreferredDeviceName = string.IsNullOrEmpty(devId) ? "" : Convert.ToString(devItem.Content ?? "");
             }
             working.TidalEnabled = chkTidalEnabled.IsChecked == true;
             working.TidalClientId = "";
@@ -7321,14 +7352,13 @@ while ($true) {
                 {
                     win.Dispatcher.Invoke((Action)delegate
                     {
-                        cmbSpotifyDevice.DisplayMemberPath = "Value";
                         cmbSpotifyDevice.Items.Clear();
-                        cmbSpotifyDevice.Items.Add(new KeyValuePair<string, string>("", "(Aktives Gerät automatisch)"));
+                        cmbSpotifyDevice.Items.Add(new ComboBoxItem { Content = "(Aktives Gerät automatisch)", Tag = "" });
                         int selectIdx = 0;
                         string savedDevId = working.SpotifyPreferredDeviceId ?? "";
                         for (int i = 0; i < devs.Count; i++)
                         {
-                            cmbSpotifyDevice.Items.Add(devs[i]);
+                            cmbSpotifyDevice.Items.Add(new ComboBoxItem { Content = devs[i].Value, Tag = devs[i].Key });
                             if (!string.IsNullOrEmpty(savedDevId) &&
                                 string.Equals(devs[i].Key, savedDevId, StringComparison.Ordinal))
                                 selectIdx = i + 1;
@@ -7338,7 +7368,7 @@ while ($true) {
                             string devLabel = !string.IsNullOrWhiteSpace(working.SpotifyPreferredDeviceName)
                                 ? working.SpotifyPreferredDeviceName + " (offline)"
                                 : ("Gespeichertes Gerät (" + savedDevId + ")");
-                            cmbSpotifyDevice.Items.Add(new KeyValuePair<string, string>(savedDevId, devLabel));
+                            cmbSpotifyDevice.Items.Add(new ComboBoxItem { Content = devLabel, Tag = savedDevId });
                             selectIdx = cmbSpotifyDevice.Items.Count - 1;
                         }
                         cmbSpotifyDevice.SelectedIndex = selectIdx;
