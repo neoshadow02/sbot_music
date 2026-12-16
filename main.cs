@@ -1792,7 +1792,7 @@ public class CPHInline
     public static string SanitizeSafeCoverDataUri(string raw)
     {
         string s = StripControlChars(raw ?? "").Trim();
-        if (string.IsNullOrEmpty(s) || s.Length > 400000)
+        if (string.IsNullOrEmpty(s) || s.Length > 1500000)
             return "";
         if (!Regex.IsMatch(s, @"^data:image/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$", RegexOptions.IgnoreCase, RegexTimeout))
             return "";
@@ -3939,17 +3939,17 @@ while ($running) {
             if ($null -ne $props -and $null -ne $props.Thumbnail) {
                 try {
                     $stream = Await-WinRT ($props.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
-                    if ($null -ne $stream -and $stream.Size -gt 0 -and $stream.Size -lt 262144) {
-                        $reader = New-Object Windows.Storage.Streams.DataReader($stream.GetInputStreamAt(0))
-                        $len = [uint32]$stream.Size
-                        $loaded = Await-WinRT ($reader.LoadAsync($len)) ([uint32])
-                        if ($loaded -gt 0) {
-                            $bytes = New-Object byte[] $loaded
-                            $reader.ReadBytes($bytes)
+                    if ($null -ne $stream -and $stream.Size -gt 0 -and $stream.Size -lt 1048576) {
+                        $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
+                        $ms = New-Object System.IO.MemoryStream
+                        $netStream.CopyTo($ms)
+                        $bytes = $ms.ToArray()
+                        if ($bytes.Length -gt 0) {
                             $mime = if ([string]::IsNullOrEmpty($stream.ContentType)) { 'image/jpeg' } else { [string]$stream.ContentType }
                             $lastCoverB64 = 'data:' + $mime + ';base64,' + [Convert]::ToBase64String($bytes)
                         }
-                        $reader.Dispose()
+                        $ms.Dispose()
+                        $netStream.Dispose()
                         $stream.Dispose()
                     }
                 } catch {}
