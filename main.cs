@@ -485,7 +485,7 @@ public class CPHInline
     private static string SmtcBridgeLastError = "";
 
     private const int BackgroundSyncIntervalMs = 3000;
-    private const int SpotifyPollMinIntervalSec = 5;
+    private const int SpotifyPollMinIntervalSec = 10;
     private const int SpotifyRateLimitBackoffSec = 60;
     private static DateTime LastSpotifyPollUtc = DateTime.MinValue;
     private static DateTime SpotifyRateLimitedUntilUtc = DateTime.MinValue;
@@ -3867,7 +3867,20 @@ while ($true) {
         $stdinTask = [Console]::In.ReadLineAsync()
     }
 
-    $session = $mgr.GetCurrentSession()
+    $session = $null
+    try {
+        $allSessions = $mgr.GetSessions()
+        if ($null -ne $allSessions) {
+            foreach ($cand in $allSessions) {
+                $candPb = $cand.GetPlaybackInfo()
+                if ($null -ne $candPb -and [string]$candPb.PlaybackStatus -eq 'Playing') {
+                    $session = $cand
+                    break
+                }
+            }
+        }
+    } catch {}
+    if ($null -eq $session) { $session = $mgr.GetCurrentSession() }
     if ($null -ne $session) {
         $props = Await-WinRT ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
         $pb = $session.GetPlaybackInfo()
@@ -4676,11 +4689,8 @@ while ($true) {
 
             NowPlayingState detected = null;
 
-            // Prefer Spotify API when enabled & playing, else fresh Windows SMTC state
-            if (settings.SpotifyEnabled && settings.TargetPlayerMode != "smtc")
-                detected = GetSpotifyCurrentlyPlaying(settings);
-
-            if (detected == null || !detected.HasTrack)
+            // SMTC-first: zero Spotify API quota usage when a local Windows media session is active
+            if (settings.SmtcEnabled)
             {
                 lock (StateLock)
                 {
@@ -4690,6 +4700,14 @@ while ($true) {
                         detected = LatestSmtcState;
                     }
                 }
+            }
+
+            // Fallback to Spotify Web API only if SMTC has no active track (e.g. Spotify on another device or SMTC disabled)
+            if ((detected == null || !detected.HasTrack) &&
+                settings.SpotifyEnabled &&
+                settings.TargetPlayerMode != "smtc")
+            {
+                detected = GetSpotifyCurrentlyPlaying(settings);
             }
 
             if (detected == null)
