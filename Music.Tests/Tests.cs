@@ -263,6 +263,14 @@ public static class Program
             Assert(appleAppUri == "music://music.apple.com/de/album/animals/1440857781?i=1440857786", "BuildTrackLaunchUri app mode uses music:// for Apple Music");
             Assert(CPHInline.TryNormalizeSafePlaybackDeepLink(appleAppUri, out _), "TryNormalizeSafePlaybackDeepLink allows music://music.apple.com/");
             Assert(!CPHInline.TryNormalizeSafePlaybackDeepLink("music://evil.example.com/payload", out _), "TryNormalizeSafePlaybackDeepLink blocks untrusted music:// host");
+
+            // 8. Security Hardening: Cover URL & Cover Data-URI Sanitization
+            Assert(CPHInline.SanitizeSafeHttpsUrl("https://cdn.example.com/art.jpg") == "https://cdn.example.com/art.jpg", "SanitizeSafeHttpsUrl allows https://");
+            Assert(CPHInline.SanitizeSafeHttpsUrl("javascript:alert(1)") == "", "SanitizeSafeHttpsUrl blocks javascript:");
+            Assert(CPHInline.SanitizeSafeHttpsUrl("http://insecure.example.com/art.jpg") == "", "SanitizeSafeHttpsUrl blocks http://");
+            Assert(CPHInline.SanitizeSafeCoverDataUri("data:image/jpeg;base64,AAECAw==") == "data:image/jpeg;base64,AAECAw==", "SanitizeSafeCoverDataUri allows image/jpeg base64");
+            Assert(CPHInline.SanitizeSafeCoverDataUri("data:image/svg+xml;base64,PHN2Zz4=") == "", "SanitizeSafeCoverDataUri blocks image/svg+xml");
+            Assert(CPHInline.SanitizeSafeCoverDataUri("data:text/html;base64,PHNjcmlwdD4=") == "", "SanitizeSafeCoverDataUri blocks text/html");
         }
         finally
         {

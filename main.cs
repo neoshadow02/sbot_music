@@ -489,7 +489,8 @@ public class CPHInline
     private const int SpotifyRateLimitBackoffSec = 60;
     private static DateTime LastSpotifyPollUtc = DateTime.MinValue;
     private static DateTime SpotifyRateLimitedUntilUtc = DateTime.MinValue;
-    private static int LastHttpRetryAfterSeconds = 0;
+    [ThreadStatic]
+    private static int LastHttpRetryAfterSeconds;
     private static NowPlayingState LastSpotifyPollState = null;
     private static System.Threading.Timer BackgroundSyncTimer;
     private static int BackgroundSyncInFlight = 0;
@@ -1780,6 +1781,24 @@ public class CPHInline
         return result;
     }
 
+    public static string SanitizeSafeHttpsUrl(string raw)
+    {
+        string s = StripControlChars(raw ?? "").Trim();
+        if (string.IsNullOrEmpty(s) || s.Length > 2048 || ContainsUnsafeUriChars(s))
+            return "";
+        return s.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? s : "";
+    }
+
+    public static string SanitizeSafeCoverDataUri(string raw)
+    {
+        string s = StripControlChars(raw ?? "").Trim();
+        if (string.IsNullOrEmpty(s) || s.Length > 400000)
+            return "";
+        if (!Regex.IsMatch(s, @"^data:image/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$", RegexOptions.IgnoreCase, RegexTimeout))
+            return "";
+        return s;
+    }
+
     public static bool TryNormalizeSafePlaybackDeepLink(string rawUri, out string normalizedUri)
     {
         normalizedUri = null;
@@ -2164,6 +2183,7 @@ public class CPHInline
         bool addGitHubHeaders = false)
     {
         statusCode = 0;
+        LastHttpRetryAfterSeconds = 0;
         string currentUrl = url;
         bool stripAuthOnNextHop = false;
 
@@ -3265,7 +3285,7 @@ public class CPHInline
             {
                 res.Title = StripControlChars(entity["title"]?.ToString() ?? "").Trim();
                 res.Artist = StripControlChars(entity["artistName"]?.ToString() ?? "").Trim();
-                res.CoverUrl = StripControlChars(entity["thumbnailUrl"]?.ToString() ?? "").Trim();
+                res.CoverUrl = SanitizeSafeHttpsUrl(entity["thumbnailUrl"]?.ToString() ?? "");
             }
 
             if (string.IsNullOrEmpty(res.SpotifyTrackId) &&
@@ -3497,7 +3517,7 @@ public class CPHInline
             string title = StripControlChars(first["trackName"]?.ToString() ?? "").Trim();
             string artist = StripControlChars(first["artistName"]?.ToString() ?? "").Trim();
             string album = StripControlChars(first["collectionName"]?.ToString() ?? "").Trim();
-            string cover = StripControlChars(first["artworkUrl100"]?.ToString() ?? "").Trim();
+            string cover = SanitizeSafeHttpsUrl(first["artworkUrl100"]?.ToString() ?? "");
             if (!string.IsNullOrEmpty(cover))
                 cover = cover.Replace("100x100bb", "300x300bb");
             int durationMs = (int?)first["trackTimeMillis"] ?? 0;
@@ -4128,7 +4148,7 @@ while ($running) {
                 Provider = DetectProviderFromAppId(appId),
                 TrackId = "",
                 CoverUrl = "",
-                CoverDataUri = obj["coverDataUri"]?.ToString() ?? "",
+                CoverDataUri = SanitizeSafeCoverDataUri(obj["coverDataUri"]?.ToString() ?? ""),
                 PositionMs = obj["positionMs"] != null ? obj["positionMs"].Value<int>() : 0,
                 DurationMs = obj["durationMs"] != null ? obj["durationMs"].Value<int>() : 0,
                 UpdatedAtUtc = GetUtcNow().ToString("o", CultureInfo.InvariantCulture)
