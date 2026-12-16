@@ -3834,27 +3834,50 @@ $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-O
 })[0]
 
 function Await-WinRT($winRtTask, $resultType) {
+    if ($null -eq $winRtTask) { return $null }
     $netTask = $asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($winRtTask))
-    $netTask.Wait(3000) | Out-Null
-    return $netTask.Result
+    if ($netTask.Wait(3000)) { return $netTask.Result }
+    return $null
 }
 
 [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime] | Out-Null
+[Windows.Media.Control.GlobalSystemMediaTransportControlsSession, Windows.Media.Control, ContentType = WindowsRuntime] | Out-Null
 [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime] | Out-Null
 [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType = WindowsRuntime] | Out-Null
+[Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime] | Out-Null
 
 $mgr = Await-WinRT ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
 if ($null -eq $mgr) { exit 1 }
 
-$stdinTask = [Console]::In.ReadLineAsync()
+# Non-blocking stdin reader via dedicated background runspace (Console.In.ReadLineAsync blocks synchronously in PS 5.1!)
+$cmdQueue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+$stdinClosed = [ref]$false
+$rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+$rs.Open()
+$psReader = [PowerShell]::Create()
+$psReader.Runspace = $rs
+[void]$psReader.AddScript({
+    param($q)
+    try {
+        while ($true) {
+            $line = [Console]::In.ReadLine()
+            if ($null -eq $line) { $q.Enqueue('__EOF__'); break }
+            $q.Enqueue($line)
+        }
+    } catch { $q.Enqueue('__EOF__') }
+}).AddArgument($cmdQueue)
+$null = $psReader.BeginInvoke()
+
 $lastCoverKey = ''
 $lastCoverB64 = ''
+$running = $true
 
-while ($true) {
-    if ($stdinTask.IsCompleted) {
-        $cmd = $stdinTask.Result
-        if ($null -eq $cmd) { break }
+while ($running) {
+    $cmd = $null
+    while ($cmdQueue.TryDequeue([ref]$cmd)) {
+        if ($cmd -eq '__EOF__') { $running = $false; break }
         $cmdTrim = $cmd.Trim().ToUpperInvariant()
+        if ($cmdTrim -eq 'QUIT') { $running = $false; break }
         $sCmd = $mgr.GetCurrentSession()
         if ($null -ne $sCmd) {
             if ($cmdTrim -eq 'PLAY')   { $sCmd.TryPlayAsync() | Out-Null }
@@ -3862,25 +3885,11 @@ while ($true) {
             elseif ($cmdTrim -eq 'TOGGLE') { $sCmd.TryTogglePlayPauseAsync() | Out-Null }
             elseif ($cmdTrim -eq 'NEXT')   { $sCmd.TrySkipNextAsync() | Out-Null }
             elseif ($cmdTrim -eq 'PREV')   { $sCmd.TrySkipPreviousAsync() | Out-Null }
-            elseif ($cmdTrim -eq 'QUIT')   { break }
         }
-        $stdinTask = [Console]::In.ReadLineAsync()
     }
+    if (-not $running) { break }
 
-    $session = $null
-    try {
-        $allSessions = $mgr.GetSessions()
-        if ($null -ne $allSessions) {
-            foreach ($cand in $allSessions) {
-                $candPb = $cand.GetPlaybackInfo()
-                if ($null -ne $candPb -and [string]$candPb.PlaybackStatus -eq 'Playing') {
-                    $session = $cand
-                    break
-                }
-            }
-        }
-    } catch {}
-    if ($null -eq $session) { $session = $mgr.GetCurrentSession() }
+    $session = $mgr.GetCurrentSession()
     if ($null -ne $session) {
         $props = Await-WinRT ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
         $pb = $session.GetPlaybackInfo()
@@ -3903,11 +3912,13 @@ while ($true) {
                     if ($null -ne $stream -and $stream.Size -gt 0 -and $stream.Size -lt 262144) {
                         $reader = New-Object Windows.Storage.Streams.DataReader($stream.GetInputStreamAt(0))
                         $len = [uint32]$stream.Size
-                        $reader.LoadAsync($len).AsTask().Wait(2000) | Out-Null
-                        $bytes = New-Object byte[] $len
-                        $reader.ReadBytes($bytes)
-                        $mime = if ([string]::IsNullOrEmpty($stream.ContentType)) { 'image/jpeg' } else { [string]$stream.ContentType }
-                        $lastCoverB64 = 'data:' + $mime + ';base64,' + [Convert]::ToBase64String($bytes)
+                        $loaded = Await-WinRT ($reader.LoadAsync($len)) ([uint32])
+                        if ($loaded -gt 0) {
+                            $bytes = New-Object byte[] $loaded
+                            $reader.ReadBytes($bytes)
+                            $mime = if ([string]::IsNullOrEmpty($stream.ContentType)) { 'image/jpeg' } else { [string]$stream.ContentType }
+                            $lastCoverB64 = 'data:' + $mime + ';base64,' + [Convert]::ToBase64String($bytes)
+                        }
                         $reader.Dispose()
                         $stream.Dispose()
                     }
@@ -3934,6 +3945,7 @@ while ($true) {
     }
     Start-Sleep -Milliseconds 1000
 }
+[Environment]::Exit(0)
 ";
         Directory.CreateDirectory(GetDataDirectory());
         string path = GetSmtcBridgeScriptPath();
@@ -4112,10 +4124,21 @@ while ($true) {
                 UpdatedAtUtc = GetUtcNow().ToString("o", CultureInfo.InvariantCulture)
             };
 
+            bool changed = false;
             lock (StateLock)
             {
+                if (LatestSmtcState == null ||
+                    LatestSmtcState.HasTrack != st.HasTrack ||
+                    LatestSmtcState.IsPlaying != st.IsPlaying ||
+                    !string.Equals(LatestSmtcState.Title, st.Title, StringComparison.Ordinal))
+                    changed = true;
                 LatestSmtcState = st;
                 LastSmtcUpdateUtc = GetUtcNow();
+            }
+            if (changed)
+            {
+                LogDebug("SMTC state: hasTrack=" + st.HasTrack + ", playing=" + st.IsPlaying +
+                    ", app=" + SanitizeLogText(st.SourceAppId) + ", track=" + SanitizeLogText(st.Artist + " - " + st.Title));
             }
         }
         catch { }
