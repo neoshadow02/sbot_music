@@ -478,6 +478,7 @@ public class CPHInline
     private static readonly HashSet<string> VoteSkipVoters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private static string VoteSkipTrackFingerprint = "";
     private static readonly Dictionary<string, List<ChangelogEntry>> ChangelogCache = new Dictionary<string, List<ChangelogEntry>>(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, string> TrackCoverFallbackCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
     private static Process SmtcBridgeProcess;
     private static StreamWriter SmtcBridgeStdin;
@@ -3890,9 +3891,14 @@ $null = $psReader.BeginInvoke()
 
 $lastCoverKey = ''
 $lastCoverB64 = ''
+$lastEmitSig = ''
+$lastEmitPosMs = 0
+$lastEmitSw = [System.Diagnostics.Stopwatch]::StartNew()
+$loopSw = [System.Diagnostics.Stopwatch]::StartNew()
 $running = $true
 
 while ($running) {
+    $loopSw.Restart()
     $cmd = $null
     while ($cmdQueue.TryDequeue([ref]$cmd)) {
         if ($cmd -eq '__EOF__') { $running = $false; break }
@@ -3933,47 +3939,63 @@ while ($running) {
         }
 
         $coverKey = $appId + '|' + $title + '|' + $artist
-        if ($coverKey -ne $lastCoverKey) {
-            $lastCoverKey = $coverKey
-            $lastCoverB64 = ''
-            if ($null -ne $props -and $null -ne $props.Thumbnail) {
-                try {
-                    $stream = Await-WinRT ($props.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
-                    if ($null -ne $stream -and $stream.Size -gt 0 -and $stream.Size -lt 1048576) {
-                        $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
-                        $ms = New-Object System.IO.MemoryStream
-                        $netStream.CopyTo($ms)
-                        $bytes = $ms.ToArray()
-                        if ($bytes.Length -gt 0) {
-                            $mime = if ([string]::IsNullOrEmpty($stream.ContentType)) { 'image/jpeg' } else { [string]$stream.ContentType }
-                            $lastCoverB64 = 'data:' + $mime + ';base64,' + [Convert]::ToBase64String($bytes)
-                        }
-                        $ms.Dispose()
-                        $netStream.Dispose()
-                        $stream.Dispose()
-                    }
-                } catch {}
-            }
-        }
+        $sig = $coverKey + '|' + $isPlaying + '|' + $durMs
+        $expectedPos = if ($isPlaying) { $lastEmitPosMs + [int]$lastEmitSw.ElapsedMilliseconds } else { $lastEmitPosMs }
+        $posDrift = [Math]::Abs($posMs - $expectedPos)
+        $shouldEmit = ($sig -ne $lastEmitSig) -or ($posDrift -gt 2500) -or ($lastEmitSw.ElapsedMilliseconds -ge 10000)
 
-        $payload = @{
-            hasTrack = (-not [string]::IsNullOrWhiteSpace($title))
-            isPlaying = $isPlaying
-            title = $title
-            artist = $artist
-            album = $album
-            sourceAppId = $appId
-            positionMs = $posMs
-            durationMs = $durMs
-            coverDataUri = $lastCoverB64
+        if ($shouldEmit) {
+            if ($coverKey -ne $lastCoverKey) {
+                $lastCoverKey = $coverKey
+                $lastCoverB64 = ''
+                if ($null -ne $props -and $null -ne $props.Thumbnail) {
+                    try {
+                        $stream = Await-WinRT ($props.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+                        if ($null -ne $stream -and $stream.Size -gt 0 -and $stream.Size -lt 1048576) {
+                            $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
+                            $ms = New-Object System.IO.MemoryStream
+                            $netStream.CopyTo($ms)
+                            $bytes = $ms.ToArray()
+                            if ($bytes.Length -gt 0) {
+                                $mime = if ([string]::IsNullOrEmpty($stream.ContentType)) { 'image/jpeg' } else { [string]$stream.ContentType }
+                                $lastCoverB64 = 'data:' + $mime + ';base64,' + [Convert]::ToBase64String($bytes)
+                            }
+                            $ms.Dispose()
+                            $netStream.Dispose()
+                            $stream.Dispose()
+                        }
+                    } catch {}
+                }
+            }
+
+            $payload = @{
+                hasTrack = (-not [string]::IsNullOrWhiteSpace($title))
+                isPlaying = $isPlaying
+                title = $title
+                artist = $artist
+                album = $album
+                sourceAppId = $appId
+                positionMs = $posMs
+                durationMs = $durMs
+                coverDataUri = $lastCoverB64
+            }
+            [Console]::Out.WriteLine(($payload | ConvertTo-Json -Compress))
+            [Console]::Out.Flush()
+            $lastEmitSig = $sig
+            $lastEmitPosMs = $posMs
+            $lastEmitSw.Restart()
         }
-        [Console]::Out.WriteLine(($payload | ConvertTo-Json -Compress))
-        [Console]::Out.Flush()
     } else {
-        [Console]::Out.WriteLine('{""hasTrack"":false,""isPlaying"":false}')
-        [Console]::Out.Flush()
+        if ($lastEmitSig -ne 'NONE' -or $lastEmitSw.ElapsedMilliseconds -ge 10000) {
+            [Console]::Out.WriteLine('{""hasTrack"":false,""isPlaying"":false}')
+            [Console]::Out.Flush()
+            $lastEmitSig = 'NONE'
+            $lastEmitPosMs = 0
+            $lastEmitSw.Restart()
+        }
     }
-    Start-Sleep -Milliseconds 1000
+    $sleepMs = [Math]::Max(50, 1000 - [int]$loopSw.ElapsedMilliseconds)
+    Start-Sleep -Milliseconds $sleepMs
 }
 [Environment]::Exit(0)
 ";
@@ -4748,7 +4770,7 @@ while ($running) {
                 lock (StateLock)
                 {
                     if (LatestSmtcState != null && LatestSmtcState.HasTrack &&
-                        (GetUtcNow() - LastSmtcUpdateUtc).TotalSeconds < 15)
+                        (GetUtcNow() - LastSmtcUpdateUtc).TotalSeconds < 25)
                     {
                         detected = LatestSmtcState;
                     }
@@ -4761,6 +4783,33 @@ while ($running) {
                 settings.TargetPlayerMode != "smtc")
             {
                 detected = GetSpotifyCurrentlyPlaying(settings);
+            }
+
+            // Cover fallback via free iTunes Search API when SMTC has no thumbnail (cached per track)
+            if (detected != null && detected.HasTrack &&
+                string.IsNullOrEmpty(detected.CoverUrl) &&
+                string.IsNullOrEmpty(detected.CoverDataUri) &&
+                !string.IsNullOrWhiteSpace(detected.Title))
+            {
+                string cKey = (detected.Artist ?? "") + "|" + (detected.Title ?? "");
+                string cachedCover = null;
+                bool hasCached = false;
+                lock (StateLock)
+                {
+                    hasCached = TrackCoverFallbackCache.TryGetValue(cKey, out cachedCover);
+                }
+                if (!hasCached)
+                {
+                    MusicTrack it = SearchItunesTrack(((detected.Artist ?? "") + " " + detected.Title).Trim());
+                    cachedCover = it != null ? (it.CoverUrl ?? "") : "";
+                    lock (StateLock)
+                    {
+                        if (TrackCoverFallbackCache.Count >= 200) TrackCoverFallbackCache.Clear();
+                        TrackCoverFallbackCache[cKey] = cachedCover;
+                    }
+                }
+                if (!string.IsNullOrEmpty(cachedCover))
+                    detected.CoverUrl = cachedCover;
             }
 
             if (detected == null)
