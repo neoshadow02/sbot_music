@@ -6248,9 +6248,9 @@ while ($running) {
                     <TextBlock x:Name=""TxtFooterStatus"" Text=""Bereit"" Foreground=""#9A9AB0"" FontSize=""12""/>
                 </StackPanel>
                 <StackPanel Orientation=""Horizontal"" HorizontalAlignment=""Right"">
-                    <Button x:Name=""BtnResetDefaults"" Content=""&#8634; Standardwerte"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
-                    <Button x:Name=""BtnSave"" Content=""&#128190; Speichern"" Style=""{StaticResource PrimaryButton}""/>
-                    <Button x:Name=""BtnCancel"" Content=""Schließen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
+                    <Button x:Name=""BtnResetDefaults"" Content=""&#8634; Standardwerte"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0"" MinWidth=""125""/>
+                    <Button x:Name=""BtnSave"" Content=""&#128190; Speichern"" Style=""{StaticResource PrimaryButton}"" Margin=""0,0,8,0"" MinWidth=""125""/>
+                    <Button x:Name=""BtnCancel"" Content=""Schließen"" Style=""{StaticResource DarkButton}""/>
                 </StackPanel>
             </DockPanel>
         </Border>
