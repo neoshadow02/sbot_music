@@ -4097,12 +4097,12 @@ while ($running) {
                 };
 
                 var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
-                proc.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                proc.OutputDataReceived += delegate (object sender, DataReceivedEventArgs e)
                 {
                     if (!string.IsNullOrWhiteSpace(e.Data))
                         ProcessSmtcJsonLine(e.Data);
                 };
-                proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                proc.ErrorDataReceived += delegate (object sender, DataReceivedEventArgs e)
                 {
                     if (!string.IsNullOrWhiteSpace(e.Data))
                     {
@@ -4406,9 +4406,19 @@ while ($running) {
             // Skip redundant MUSIC_STATE broadcasts; send heartbeat every 30s for newly connected overlays
             string signature = JsonConvert.SerializeObject(new
             {
-                stateObj.hasTrack, stateObj.isPlaying, stateObj.title, stateObj.artist, stateObj.album,
-                stateObj.provider, stateObj.trackId, stateObj.positionMs, stateObj.durationMs,
-                stateObj.requestedBy, stateObj.queueEnabled, stateObj.queueCount, stateObj.upNext,
+                stateObj.hasTrack,
+                stateObj.isPlaying,
+                stateObj.title,
+                stateObj.artist,
+                stateObj.album,
+                stateObj.provider,
+                stateObj.trackId,
+                stateObj.positionMs,
+                stateObj.durationMs,
+                stateObj.requestedBy,
+                stateObj.queueEnabled,
+                stateObj.queueCount,
+                stateObj.upNext,
                 coverLength = stateObj.coverUrl.Length
             });
             lock (StateLock)
@@ -6239,8 +6249,8 @@ while ($running) {
                 </StackPanel>
                 <StackPanel Orientation=""Horizontal"" HorizontalAlignment=""Right"">
                     <Button x:Name=""BtnResetDefaults"" Content=""&#8634; Standardwerte"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
-                    <Button x:Name=""BtnCancel"" Content=""Abbrechen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
                     <Button x:Name=""BtnSave"" Content=""&#128190; Speichern"" Style=""{StaticResource PrimaryButton}""/>
+                    <Button x:Name=""BtnCancel"" Content=""Schließen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,0""/>
                 </StackPanel>
             </DockPanel>
         </Border>
@@ -6723,7 +6733,7 @@ while ($running) {
             : DateTime.MinValue;
         int updateCheckSeq = 0;
 
-        Func<byte, byte, byte, SolidColorBrush> rgb = delegate(byte r, byte g, byte b)
+        Func<byte, byte, byte, SolidColorBrush> rgb = delegate (byte r, byte g, byte b)
         {
             return new SolidColorBrush(Color.FromRgb(r, g, b));
         };
@@ -6949,7 +6959,7 @@ while ($running) {
             listMsgKeys.Items.Add(CustomMessageKeys[k]);
 
         // Fluid 100%-width WrapPanel layout helper
-        Action<ScrollViewer, WrapPanel> resizeFluidCards = delegate(ScrollViewer sv, WrapPanel wp)
+        Action<ScrollViewer, WrapPanel> resizeFluidCards = delegate (ScrollViewer sv, WrapPanel wp)
         {
             if (sv == null || wp == null) return;
             double sbAllowance = sv.ComputedVerticalScrollBarVisibility == Visibility.Visible ? 16.0 : 4.0;
@@ -6971,7 +6981,7 @@ while ($running) {
             }
         };
 
-        Action<ScrollViewer, WrapPanel> scheduleFluidResize = delegate(ScrollViewer sv, WrapPanel wp)
+        Action<ScrollViewer, WrapPanel> scheduleFluidResize = delegate (ScrollViewer sv, WrapPanel wp)
         {
             resizeFluidCards(sv, wp);
             win.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, (Action)delegate { resizeFluidCards(sv, wp); });
@@ -6993,7 +7003,7 @@ while ($running) {
         win.Loaded += delegate { resizeAllFluid(); };
 
         // 3-State Update Banner Styling (Green / Orange / Red)
-        Action<string, string, string, string> styleUpdateBanner = delegate(string state, string verLine, string remoteLine, string statusLine)
+        Action<string, string, string, string> styleUpdateBanner = delegate (string state, string verLine, string remoteLine, string statusLine)
         {
             if (state == "ok")
             {
@@ -7239,7 +7249,7 @@ while ($running) {
         };
 
         // Top tab switching
-        Action<int> selectTab = delegate(int idx)
+        Action<int> selectTab = delegate (int idx)
         {
             for (int i = 0; i < tabPanels.Length; i++)
             {
@@ -7257,7 +7267,7 @@ while ($running) {
         }
 
         // Sub-tab switching (Tab 1)
-        Action<int> selectSubTab = delegate(int idx)
+        Action<int> selectSubTab = delegate (int idx)
         {
             for (int i = 0; i < subPanels.Length; i++)
             {
@@ -7409,7 +7419,7 @@ while ($running) {
         };
 
         // Provider OAuth & Secret Buttons (always async on ThreadPool!)
-        Action<string> openExternalUrl = delegate(string targetUrl)
+        Action<string> openExternalUrl = delegate (string targetUrl)
         {
             try { Process.Start(new ProcessStartInfo { FileName = targetUrl, UseShellExecute = true }); }
             catch (Exception ex) { txtFooterStatus.Text = "Konnte Browser nicht öffnen: " + SanitizeLogText(ex.Message); }
@@ -7709,7 +7719,7 @@ while ($running) {
         btnCheckNow.Click += delegate { triggerAsyncUpdateCheck(); };
         btnOpenUpdDir.Click += delegate { OpenDirectoryInExplorer(GetUpdatesDirectory()); };
 
-        Action<string, bool> runDownloadFromGui = delegate(string chanOverride, bool allowDowngrade)
+        Action<string, bool> runDownloadFromGui = delegate (string chanOverride, bool allowDowngrade)
         {
             readFromUi();
             btnDlUpdate.IsEnabled = false;
@@ -7783,7 +7793,7 @@ while ($running) {
 
         // Changelog Tab
         string activeChangelogMode = "dev";
-        Action<string, bool> loadChangelogAsync = delegate(string mode, bool force)
+        Action<string, bool> loadChangelogAsync = delegate (string mode, bool force)
         {
             activeChangelogMode = mode;
             listChangelog.Items.Clear();
