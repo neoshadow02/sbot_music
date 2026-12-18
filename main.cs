@@ -487,6 +487,7 @@ public class CPHInline
     private static string VoteSkipTrackFingerprint = "";
     private static readonly Dictionary<string, List<ChangelogEntry>> ChangelogCache = new Dictionary<string, List<ChangelogEntry>>(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, string> TrackCoverFallbackCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, DateTime> TrackCoverFailUtc = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
     private static Process SmtcBridgeProcess;
     private static StreamWriter SmtcBridgeStdin;
@@ -1806,8 +1807,21 @@ public class CPHInline
         string s = StripControlChars(raw ?? "").Trim();
         if (string.IsNullOrEmpty(s) || s.Length > 1500000)
             return "";
-        if (!Regex.IsMatch(s, @"^data:image/(?:png|jpeg|jpg|webp|gif|bmp);base64,[A-Za-z0-9+/=]+$", RegexOptions.IgnoreCase, RegexTimeout))
-            return "";
+        string[] okPrefixes = new string[] {
+            "data:image/png;base64,", "data:image/jpeg;base64,", "data:image/jpg;base64,",
+            "data:image/webp;base64,", "data:image/gif;base64,", "data:image/bmp;base64," };
+        int payloadStart = -1;
+        for (int pi = 0; pi < okPrefixes.Length; pi++)
+        {
+            if (s.StartsWith(okPrefixes[pi], StringComparison.OrdinalIgnoreCase)) { payloadStart = okPrefixes[pi].Length; break; }
+        }
+        if (payloadStart < 0 || payloadStart >= s.Length) return "";
+        for (int i = payloadStart; i < s.Length; i++)
+        {
+            char c = s[i];
+            bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
+            if (!ok) return "";
+        }
         return s;
     }
 
@@ -3514,6 +3528,53 @@ public class CPHInline
         }
     }
 
+    private string SearchDeezerCover(string query)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return "";
+        try
+        {
+            string url = "https://api.deezer.com/search?limit=1&q=" + Uri.EscapeDataString(query.Trim());
+            string json = HttpSendBounded(
+                url, "GET", new string[] { "api.deezer.com" }, null, null, null, "application/json",
+                4000, MaxProviderJsonBytes, out int sc);
+            if (sc < 200 || sc >= 300 || string.IsNullOrWhiteSpace(json)) return "";
+            JArray data = JObject.Parse(json)["data"] as JArray;
+            if (data == null || data.Count == 0) return "";
+            string cover = data[0]?["album"]?["cover_big"]?.ToString() ?? "";
+            if (string.IsNullOrEmpty(cover)) cover = data[0]?["album"]?["cover_medium"]?.ToString() ?? "";
+            return SanitizeSafeHttpsUrl(cover);
+        }
+        catch (Exception ex) { LogDebug("Deezer cover error: " + ex.Message); }
+        return "";
+    }
+
+    private string ResolveCoverFallback(string rawArtist, string rawTitle, PluginSettings settings)
+    {
+        NormalizeTrackForSearch(rawArtist, rawTitle, out string a, out string t);
+        string query = string.IsNullOrWhiteSpace(a) ? t : (a + " " + t);
+        string rawQuery = ((rawArtist ?? "") + " " + (rawTitle ?? "")).Trim();
+        if (string.IsNullOrWhiteSpace(query)) query = rawQuery;
+
+        MusicTrack it = SearchItunesTrack(query);
+        if (it != null && !string.IsNullOrEmpty(it.CoverUrl)) return it.CoverUrl;
+
+        string dz = SearchDeezerCover(query);
+        if (!string.IsNullOrEmpty(dz)) return dz;
+
+        if (!string.Equals(query, rawQuery, StringComparison.OrdinalIgnoreCase))
+        {
+            it = SearchItunesTrack(rawQuery);
+            if (it != null && !string.IsNullOrEmpty(it.CoverUrl)) return it.CoverUrl;
+        }
+
+        if (settings != null && settings.SpotifyEnabled)
+        {
+            MusicTrack sp = SearchSpotifyTrack(query, settings);
+            if (sp != null && !string.IsNullOrEmpty(sp.CoverUrl)) return sp.CoverUrl;
+        }
+        return "";
+    }
+
     private MusicTrack SearchItunesTrack(string query)
     {
         if (string.IsNullOrWhiteSpace(query)) return null;
@@ -3886,6 +3947,7 @@ function Await-WinRT($winRtTask, $resultType) {
 [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime] | Out-Null
 [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType = WindowsRuntime] | Out-Null
 [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime] | Out-Null
+[Windows.Storage.Streams.IInputStream, Windows.Storage.Streams, ContentType = WindowsRuntime] | Out-Null
 
 $mgr = Await-WinRT ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
 if ($null -eq $mgr) { exit 1 }
@@ -3968,7 +4030,7 @@ while ($running) {
                 try {
                     $stream = Await-WinRT ($props.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
                     if ($null -ne $stream -and $stream.Size -gt 0 -and $stream.Size -lt 1048576) {
-                        $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
+                        $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead([Windows.Storage.Streams.IInputStream]$stream)
                         $ms = New-Object System.IO.MemoryStream
                         $netStream.CopyTo($ms)
                         $bytes = $ms.ToArray()
@@ -3986,7 +4048,9 @@ while ($running) {
                         $netStream.Dispose()
                         $stream.Dispose()
                     }
-                } catch {}
+                } catch { [Console]::Error.WriteLine('thumbnail error: ' + $_.Exception.Message) }
+            } else {
+                [Console]::Error.WriteLine('no thumbnail from SMTC session (' + $appId + ')')
             }
         }
 
@@ -4893,16 +4957,25 @@ while ($running) {
                 lock (StateLock)
                 {
                     hasCached = TrackCoverFallbackCache.TryGetValue(cKey, out cachedCover);
+                    // Negative Treffer nur 45s merken, danach erneut versuchen
+                    if (hasCached && string.IsNullOrEmpty(cachedCover) &&
+                        TrackCoverFailUtc.TryGetValue(cKey, out DateTime failedAt) &&
+                        (GetUtcNow() - failedAt).TotalSeconds >= 45)
+                    {
+                        TrackCoverFallbackCache.Remove(cKey);
+                        hasCached = false;
+                    }
                 }
                 if (!hasCached)
                 {
-                    MusicTrack it = SearchItunesTrack(((detected.Artist ?? "") + " " + detected.Title).Trim());
-                    cachedCover = it != null ? (it.CoverUrl ?? "") : "";
+                    cachedCover = ResolveCoverFallback(detected.Artist, detected.Title, settings);
                     lock (StateLock)
                     {
-                        if (TrackCoverFallbackCache.Count >= 200) TrackCoverFallbackCache.Clear();
-                        TrackCoverFallbackCache[cKey] = cachedCover;
+                        if (TrackCoverFallbackCache.Count >= 200) { TrackCoverFallbackCache.Clear(); TrackCoverFailUtc.Clear(); }
+                        TrackCoverFallbackCache[cKey] = cachedCover ?? "";
+                        if (string.IsNullOrEmpty(cachedCover)) TrackCoverFailUtc[cKey] = GetUtcNow();
                     }
+                    LogDebug("Cover fallback for '" + SanitizeLogText(cKey) + "' -> " + (string.IsNullOrEmpty(cachedCover) ? "NOT FOUND" : "found"));
                 }
                 if (!string.IsNullOrEmpty(cachedCover))
                     detected.CoverUrl = cachedCover;
