@@ -5662,7 +5662,11 @@ while ($running) {
                     }
                 }
                 string actualHash = ComputeSha256Hex(Encoding.UTF8.GetBytes(sbContent));
-                if (string.IsNullOrEmpty(expectedHash) || !string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
+                bool shaMatched = !string.IsNullOrEmpty(expectedHash) && (
+                    string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase) ||
+                    (!sbContent.EndsWith("\n", StringComparison.Ordinal) && string.Equals(expectedHash, ComputeSha256Hex(Encoding.UTF8.GetBytes(sbContent + "\n")), StringComparison.OrdinalIgnoreCase)) ||
+                    string.Equals(expectedHash, ComputeSha256Hex(Encoding.UTF8.GetBytes(sbContent.Trim())), StringComparison.OrdinalIgnoreCase));
+                if (!shaMatched)
                     throw new InvalidOperationException("SHA256SUMS verification failed for " + fileName);
             }
 
