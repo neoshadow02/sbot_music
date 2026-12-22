@@ -48,7 +48,9 @@ namespace System.Windows
         public static readonly FontWeight Bold = new FontWeight();
     }
 
-    public class UIElement
+    public class DependencyObject { }
+
+    public class UIElement : DependencyObject
     {
         public Visibility Visibility { get; set; }
         public bool IsEnabled { get; set; } = true;
@@ -65,8 +67,15 @@ namespace System.Windows
 
     public class FrameworkElement : UIElement
     {
+        public object Tag { get; set; }
+        public object ToolTip { get; set; }
         public event EventHandler SizeChanged;
         public event EventHandler Loaded;
+    }
+
+    public static class LogicalTreeHelper
+    {
+        public static System.Collections.IEnumerable GetChildren(DependencyObject current) { return new object[0]; }
     }
 
     public class Window : FrameworkElement
@@ -103,9 +112,13 @@ namespace System.Windows.Controls
     public enum Orientation { Horizontal, Vertical }
     public enum Dock { Left, Top, Right, Bottom }
 
-    public class Button : FrameworkElement
+    public class ContentControl : FrameworkElement
     {
         public object Content { get; set; }
+    }
+
+    public class Button : ContentControl
+    {
         public Brush Background { get; set; }
         public Brush Foreground { get; set; }
         public Brush BorderBrush { get; set; }
@@ -141,12 +154,12 @@ namespace System.Windows.Controls
         public event EventHandler PasswordChanged;
     }
 
-    public class CheckBox : FrameworkElement
+    public class CheckBox : ContentControl
     {
         public bool? IsChecked { get; set; }
     }
 
-    public class RadioButton : FrameworkElement
+    public class RadioButton : ContentControl
     {
         public bool? IsChecked { get; set; }
         public event EventHandler Checked;
@@ -161,10 +174,8 @@ namespace System.Windows.Controls
         public event EventHandler SelectionChanged;
     }
 
-    public class ComboBoxItem : FrameworkElement
+    public class ComboBoxItem : ContentControl
     {
-        public object Content { get; set; }
-        public object Tag { get; set; }
     }
 
     public class ListBox : FrameworkElement

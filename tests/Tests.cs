@@ -61,8 +61,13 @@ public class MockCPHBase
 public class TestableMusicBot : CPHInline
 {
     private readonly string _tempDir;
+    public string MockOsCulture { get; set; } = "en-US";
     public TestableMusicBot(string tempDir) { _tempDir = tempDir; }
     protected override string GetStreamerBotBaseDirectory() { return _tempDir; }
+    protected override string GetOsCultureName() { return MockOsCulture; }
+    public string CallDetectSystemLanguage() { return DetectSystemLanguage(); }
+    public string CallResolveGuiLanguage(string lang) { return ResolveGuiLanguage(lang); }
+    public string CallUiText(string key, string lang) { return UiText(key, lang); }
 }
 
 public static class Program
@@ -271,6 +276,22 @@ public static class Program
             Assert(CPHInline.SanitizeSafeCoverDataUri("data:image/jpeg;base64,AAECAw==") == "data:image/jpeg;base64,AAECAw==", "SanitizeSafeCoverDataUri allows image/jpeg base64");
             Assert(CPHInline.SanitizeSafeCoverDataUri("data:image/svg+xml;base64,PHN2Zz4=") == "", "SanitizeSafeCoverDataUri blocks image/svg+xml");
             Assert(CPHInline.SanitizeSafeCoverDataUri("data:text/html;base64,PHNjcmlwdD4=") == "", "SanitizeSafeCoverDataUri blocks text/html");
+
+            // 9. Multilingual GUI & OS Auto-Detection
+            var langCases = new[]
+            {
+                new[] { "de-DE", "de" }, new[] { "en-US", "en" }, new[] { "es-ES", "es" },
+                new[] { "fr-FR", "fr" }, new[] { "pt-BR", "pt-br" }, new[] { "tr-TR", "tr" },
+                new[] { "nl-NL", "nl" }, new[] { "pl-PL", "pl" }, new[] { "ja-JP", "en" }, new[] { "", "en" }
+            };
+            foreach (var lc in langCases)
+            {
+                bot.MockOsCulture = lc[0];
+                Assert(bot.CallDetectSystemLanguage() == lc[1], $"OS culture '{lc[0]}' -> '{lc[1]}'");
+            }
+            Assert(bot.CallResolveGuiLanguage("custom") == "en", "ResolveGuiLanguage('custom') == 'en'");
+            Assert(bot.CallResolveGuiLanguage("unknown_xyz") == "en", "ResolveGuiLanguage(unknown) == 'en'");
+            Assert(bot.CallUiText("btn_save", "en") == "💾 Save", "UiText('btn_save', 'en')");
         }
         finally
         {
