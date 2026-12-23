@@ -8,7 +8,7 @@
   "description": "Musik-Erkennung, Song-Request-Warteschlange & Player-Steuerung für Spotify (Connect API), Tidal (OpenAPI), YouTube Music (Data API v3), Amazon Music & Windows SMTC inkl. RBAC-Rechten, Twitch Rewards und WPF Settings-GUI.",
   "author": "neoshadow02",
   "license": "MIT",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "visibility": "public",
   "minStreamerBotVersion": "1.0.7",
   "requires": {
