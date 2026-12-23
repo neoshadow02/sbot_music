@@ -7016,18 +7016,22 @@ while ($running) {
                 </Border>
             </Grid>
 
-            <!-- TAB 6: CHANGELOG -->
+            <!-- TAB 6: CHANGELOG (Standard-Layout) -->
             <Border x:Name=""TabPanel5"" Visibility=""Collapsed"" Style=""{StaticResource CardStyle}"">
                 <DockPanel>
-                    <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,10"">
-                        <TextBlock Text=""&#128220; CHANGELOG (GITHUB)"" Tag=""i18n:chg_title"" Style=""{StaticResource SectionTitle}"" Margin=""0""/>
+                    <DockPanel DockPanel.Dock=""Top"" Margin=""0,0,0,8"">
+                        <TextBlock Text=""&#128220; LETZTE FIXES &amp; ÄNDERUNGEN (GITHUB)"" Tag=""i18n:chg_title"" Style=""{StaticResource SectionTitle}"" VerticalAlignment=""Center"" Margin=""0""/>
                         <StackPanel Orientation=""Horizontal"" HorizontalAlignment=""Right"">
-                            <Button x:Name=""BtnChangelogDev"" Content=""Dev Commits"" Style=""{StaticResource DarkButton}"" Margin=""0,0,6,0""/>
-                            <Button x:Name=""BtnChangelogStable"" Content=""Releases"" Style=""{StaticResource DarkButton}"" Margin=""0,0,6,0""/>
-                            <Button x:Name=""BtnChangelogRefresh"" Content=""&#128260; Neu laden"" Tag=""i18n:chg_btn_refresh"" Style=""{StaticResource DarkButton}""/>
+                            <Button x:Name=""BtnChangelogDev"" Content=""&#127991; Dev-Commits"" Style=""{StaticResource DarkButton}"" Margin=""0,0,6,0""/>
+                            <Button x:Name=""BtnChangelogStable"" Content=""&#128230; Releases"" Style=""{StaticResource DarkButton}"" Margin=""0,0,6,0""/>
+                            <Button x:Name=""BtnChangelogRefresh"" Content=""&#128260; Aktualisieren"" Tag=""i18n:chg_btn_refresh"" Style=""{StaticResource DarkButton}"" Margin=""0,0,6,0""/>
+                            <Button x:Name=""BtnChangelogOpenGitHub"" Content=""&#127760; Auf GitHub öffnen"" Style=""{StaticResource DarkButton}""/>
                         </StackPanel>
                     </DockPanel>
-                    <ListBox x:Name=""ListChangelog"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1""/>
+                    <TextBlock x:Name=""TxtChangelogMeta"" DockPanel.Dock=""Top"" Text=""Lade Changelog..."" Foreground=""#9A9AB0"" FontSize=""11.5"" Margin=""0,0,0,10""/>
+                    <ScrollViewer VerticalScrollBarVisibility=""Auto"" HorizontalScrollBarVisibility=""Disabled"">
+                        <StackPanel x:Name=""PnlChangelogList"" Margin=""0,0,4,0""/>
+                    </ScrollViewer>
                 </DockPanel>
             </Border>
         </Grid>
@@ -7253,7 +7257,9 @@ while ($running) {
         var btnChangelogDev = (Button)win.FindName("BtnChangelogDev");
         var btnChangelogStable = (Button)win.FindName("BtnChangelogStable");
         var btnChangelogRefresh = (Button)win.FindName("BtnChangelogRefresh");
-        var listChangelog = (ListBox)win.FindName("ListChangelog");
+        var pnlChangelogList = (StackPanel)win.FindName("PnlChangelogList");
+        var txtChangelogMeta = (TextBlock)win.FindName("TxtChangelogMeta");
+        var btnChangelogOpenGitHub = (Button)win.FindName("BtnChangelogOpenGitHub");
 
         // Populate dropdowns
         string[] roleItems = new string[] { "everyone", "follower", "subscriber", "vip", "moderator", "broadcaster" };
@@ -8122,8 +8128,8 @@ while ($running) {
         Action<string, bool> loadChangelogAsync = delegate (string mode, bool force)
         {
             activeChangelogMode = mode;
-            listChangelog.Items.Clear();
-            listChangelog.Items.Add("Lade Changelog von GitHub...");
+            if (txtChangelogMeta != null) txtChangelogMeta.Text = "Lade Changelog von GitHub...";
+            pnlChangelogList.Children.Clear();
             ThreadPool.QueueUserWorkItem(delegate
             {
                 List<ChangelogEntry> entries = FetchRepositoryChangelog(mode, force, out string err);
@@ -8132,18 +8138,19 @@ while ($running) {
                 {
                     win.Dispatcher.Invoke((Action)delegate
                     {
-                        listChangelog.Items.Clear();
+                        pnlChangelogList.Children.Clear();
                         if (!string.IsNullOrEmpty(err))
                         {
-                            listChangelog.Items.Add("Fehler: " + err);
+                            if (txtChangelogMeta != null) txtChangelogMeta.Text = "Fehler: " + err;
                             return;
                         }
                         if (entries.Count == 0)
                         {
-                            listChangelog.Items.Add("Keine Einträge gefunden.");
+                            if (txtChangelogMeta != null) txtChangelogMeta.Text = "Keine Einträge gefunden.";
                             return;
                         }
-                        listChangelog.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                        if (txtChangelogMeta != null)
+                            txtChangelogMeta.Text = "Quelle: " + GitHubRepoOwner + "/" + GitHubRepoName + " (Branch: " + (mode == "dev" ? "dev" : "main") + ")  •  " + entries.Count + " Einträge  •  Stand: " + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
                         for (int i = 0; i < entries.Count; i++)
                         {
                             ChangelogEntry e = entries[i];
@@ -8154,7 +8161,7 @@ while ($running) {
                             if (badgeText == "FIX") { bBg = rgb(20, 50, 34); bBd = rgb(34, 197, 94); bFg = rgb(74, 222, 128); }
                             else if (badgeText == "FEAT" || badgeText == "RELEASE") { bBg = rgb(46, 34, 72); bBd = rgb(145, 70, 255); bFg = rgb(196, 155, 255); }
 
-                            var card = new Border { Background = rgb(23, 23, 30), BorderBrush = rgb(50, 50, 66), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 0, 0, 6) };
+                            var card = new Border { Background = rgb(23, 23, 30), BorderBrush = rgb(50, 50, 66), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 0, 0, 8) };
                             var stack = new StackPanel();
                             var topDock = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 6) };
 
@@ -8178,7 +8185,7 @@ while ($running) {
                             stack.Children.Add(topDock);
                             stack.Children.Add(new TextBlock { Text = e.Title, Foreground = rgb(240, 240, 248), FontSize = 12.5, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
                             card.Child = stack;
-                            listChangelog.Items.Add(card);
+                            pnlChangelogList.Children.Add(card);
                         }
                     });
                 }
@@ -8188,6 +8195,7 @@ while ($running) {
         btnChangelogDev.Click += delegate { loadChangelogAsync("dev", false); };
         btnChangelogStable.Click += delegate { loadChangelogAsync("stable", false); };
         btnChangelogRefresh.Click += delegate { loadChangelogAsync(activeChangelogMode, true); };
+        if (btnChangelogOpenGitHub != null) btnChangelogOpenGitHub.Click += delegate { try { Process.Start(new ProcessStartInfo(GitHubRepoUrl) { UseShellExecute = true }); } catch { } };
 
         // Footer Buttons (Standardwerte -> Abbrechen -> Speichern)
         btnResetDefaults.Click += delegate
