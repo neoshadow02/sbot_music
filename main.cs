@@ -6659,42 +6659,75 @@ while ($running) {
                     </WrapPanel>
                 </ScrollViewer>
 
-                <!-- SUB-TAB 1.3: LIVE VARIABLES EDITOR -->
+                <!-- SUB-TAB 1.3: LIVE VARIABLES EDITOR (Standard-Layout) -->
                 <Grid x:Name=""Tab1SubPanel3"" Grid.Row=""2"" Visibility=""Collapsed"">
                     <Grid.RowDefinitions>
                         <RowDefinition Height=""Auto""/>
-                        <RowDefinition Height=""10""/>
+                        <RowDefinition Height=""12""/>
                         <RowDefinition Height=""*""/>
                     </Grid.RowDefinitions>
-                    <StackPanel Grid.Row=""0"" Orientation=""Horizontal"">
-                        <ComboBox x:Name=""CmbVarCat"" Style=""{StaticResource DarkComboBox}"" Width=""160"" Margin=""0,0,8,0""/>
-                        <TextBox x:Name=""TxtVarSearch"" Style=""{StaticResource DarkTextBox}"" Width=""240"" Margin=""0,0,8,0""/>
-                        <Button x:Name=""BtnVarReload"" Content=""&#128260; Live laden"" Tag=""i18n:var_btn_reload"" Style=""{StaticResource DarkButton}""/>
-                    </StackPanel>
+                    <Border Grid.Row=""0"" Style=""{StaticResource CardStyle}"" Padding=""14,10"" Margin=""0"">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width=""180""/>
+                                <ColumnDefinition Width=""10""/>
+                                <ColumnDefinition Width=""*""/>
+                                <ColumnDefinition Width=""10""/>
+                                <ColumnDefinition Width=""Auto""/>
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name=""CmbVarCat"" Grid.Column=""0"" Style=""{StaticResource DarkComboBox}"" MinHeight=""32""/>
+                            <TextBox x:Name=""TxtVarSearch"" Grid.Column=""2"" Style=""{StaticResource DarkTextBox}""/>
+                            <Button x:Name=""BtnVarReload"" Grid.Column=""4"" Content=""&#128260; Live laden"" Tag=""i18n:var_btn_reload"" Style=""{StaticResource PrimaryButton}""/>
+                        </Grid>
+                    </Border>
                     <Grid Grid.Row=""2"">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width=""*""/>
                             <ColumnDefinition Width=""14""/>
                             <ColumnDefinition Width=""380""/>
                         </Grid.ColumnDefinitions>
-                        <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"">
-                            <ListBox x:Name=""ListPluginVars"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1""/>
+                        <Border Grid.Column=""0"" Style=""{StaticResource CardStyle}"" Margin=""0"">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock=""Top"" Text=""&#128203; STREAMER.BOT GLOBAL VARIABLES (LIVE)"" Style=""{StaticResource SectionTitle}"" Margin=""0,0,0,10""/>
+                                <ListBox x:Name=""ListPluginVars"" Background=""#17171E"" BorderBrush=""#323242"" BorderThickness=""1""/>
+                            </DockPanel>
                         </Border>
-                        <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"">
-                            <StackPanel>
-                                <TextBlock x:Name=""TxtVarSelKey"" Text=""Variable auswählen"" FontWeight=""Bold"" Foreground=""#C49BFF"" Margin=""0,0,0,4""/>
-                                <TextBlock x:Name=""TxtVarSelDesc"" Text=""Wähle links eine Global-Variable aus."" Style=""{StaticResource MutedHint}"" Margin=""0,0,0,10""/>
-                                <TextBox x:Name=""TxtVarEditVal"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,10""/>
-                                <WrapPanel Margin=""0,0,0,14"">
-                                    <Button x:Name=""BtnVarApply"" Content=""Übernehmen"" Tag=""i18n:var_btn_apply"" Style=""{StaticResource PrimaryButton}"" Margin=""0,0,6,4""/>
-                                    <Button x:Name=""BtnVarReset"" Content=""Default"" Tag=""i18n:var_btn_reset"" Style=""{StaticResource DarkButton}"" Margin=""0,0,6,4""/>
-                                    <Button x:Name=""BtnVarUnset"" Content=""Löschen"" Tag=""i18n:var_btn_unset"" Style=""{StaticResource DangerButton}"" Margin=""0,0,0,4""/>
-                                </WrapPanel>
-                                <TextBlock Text=""&#10133; FREIE GLOBAL-VARIABLE SETZEN"" Tag=""i18n:var_custom_title"" Style=""{StaticResource SectionTitle}""/>
-                                <TextBox x:Name=""TxtCustomVarKey"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,6""/>
-                                <TextBox x:Name=""TxtCustomVarVal"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,8""/>
-                                <Button x:Name=""BtnCustomVarApply"" Content=""Setzen"" Tag=""i18n:var_custom_apply"" Style=""{StaticResource DarkButton}""/>
-                            </StackPanel>
+                        <Border Grid.Column=""2"" Style=""{StaticResource CardStyle}"" Margin=""0"">
+                            <DockPanel>
+                                <Border DockPanel.Dock=""Bottom"" Background=""#1A1A24"" BorderBrush=""#323242"" BorderThickness=""1"" CornerRadius=""6"" Padding=""12,10"" Margin=""0,12,0,0"">
+                                    <StackPanel>
+                                        <TextBlock Text=""&#10133; Freie Global-Variable setzen"" Tag=""i18n:var_custom_title"" FontWeight=""SemiBold"" Foreground=""#E8E8F4"" FontSize=""12"" Margin=""0,0,0,8""/>
+                                        <TextBox x:Name=""TxtCustomVarKey"" Style=""{StaticResource DarkTextBox}"" Margin=""0,0,0,6""/>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width=""*""/>
+                                                <ColumnDefinition Width=""8""/>
+                                                <ColumnDefinition Width=""Auto""/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox x:Name=""TxtCustomVarVal"" Grid.Column=""0"" Style=""{StaticResource DarkTextBox}""/>
+                                            <Button x:Name=""BtnCustomVarApply"" Grid.Column=""2"" Content=""Setzen"" Tag=""i18n:var_custom_apply"" Style=""{StaticResource PrimaryButton}"" Padding=""12,6""/>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+                                <StackPanel>
+                                    <TextBlock Text=""&#9999;&#65039; WERT KORRIGIEREN / LIVE SETZEN"" Style=""{StaticResource SectionTitle}"" Margin=""0,0,0,10""/>
+                                    <TextBlock x:Name=""TxtVarSelKey"" Text=""Variable auswählen"" FontWeight=""Bold"" Foreground=""#C49BFF"" FontFamily=""Consolas"" Margin=""0,0,0,4""/>
+                                    <TextBlock x:Name=""TxtVarSelDesc"" Text=""Wähle links eine Global-Variable aus."" Style=""{StaticResource MutedHint}"" Margin=""0,0,0,10""/>
+                                    <TextBox x:Name=""TxtVarEditVal"" Style=""{StaticResource DarkTextBox}"" MinHeight=""56"" AcceptsReturn=""True"" TextWrapping=""Wrap"" Margin=""0,0,0,12""/>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width=""*""/>
+                                            <ColumnDefinition Width=""8""/>
+                                            <ColumnDefinition Width=""Auto""/>
+                                            <ColumnDefinition Width=""8""/>
+                                            <ColumnDefinition Width=""Auto""/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button x:Name=""BtnVarApply"" Grid.Column=""0"" Content=""&#9989; Live setzen"" Tag=""i18n:var_btn_apply"" Style=""{StaticResource GreenButton}""/>
+                                        <Button x:Name=""BtnVarReset"" Grid.Column=""2"" Content=""&#8634; Standard"" Tag=""i18n:var_btn_reset"" Style=""{StaticResource DarkButton}""/>
+                                        <Button x:Name=""BtnVarUnset"" Grid.Column=""4"" Content=""&#128465;"" ToolTip=""Variable löschen (Unset)"" Tag=""i18n:var_btn_unset"" Style=""{StaticResource DangerButton}"" Padding=""10,6""/>
+                                    </Grid>
+                                </StackPanel>
+                            </DockPanel>
                         </Border>
                     </Grid>
                 </Grid>
