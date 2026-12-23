@@ -8109,10 +8109,42 @@ while ($running) {
                             listChangelog.Items.Add("Keine Einträge gefunden.");
                             return;
                         }
+                        listChangelog.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                         for (int i = 0; i < entries.Count; i++)
                         {
                             ChangelogEntry e = entries[i];
-                            listChangelog.Items.Add("[" + e.Badge + "] " + e.RefCode + " • " + e.DateText + " — " + e.Title);
+                            string badgeText = string.IsNullOrWhiteSpace(e.Badge) ? (mode == "dev" ? "COMMIT" : "RELEASE") : e.Badge.Trim().ToUpperInvariant();
+                            SolidColorBrush bBg = rgb(34, 34, 46);
+                            SolidColorBrush bBd = rgb(78, 78, 102);
+                            SolidColorBrush bFg = rgb(210, 210, 228);
+                            if (badgeText == "FIX") { bBg = rgb(20, 50, 34); bBd = rgb(34, 197, 94); bFg = rgb(74, 222, 128); }
+                            else if (badgeText == "FEAT" || badgeText == "RELEASE") { bBg = rgb(46, 34, 72); bBd = rgb(145, 70, 255); bFg = rgb(196, 155, 255); }
+
+                            var card = new Border { Background = rgb(23, 23, 30), BorderBrush = rgb(50, 50, 66), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 0, 0, 6) };
+                            var stack = new StackPanel();
+                            var topDock = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 6) };
+
+                            string openUrl = !string.IsNullOrWhiteSpace(e.Url) ? e.Url : GitHubRepoUrl;
+                            var btnOpen = new Button { Content = "↗ GitHub", Style = (Style)win.FindResource("DarkButton"), Padding = new Thickness(10, 3, 10, 3), FontSize = 11.5 };
+                            btnOpen.Click += delegate { try { Process.Start(new ProcessStartInfo(openUrl) { UseShellExecute = true }); } catch { } };
+                            DockPanel.SetDock(btnOpen, Dock.Right);
+                            topDock.Children.Add(btnOpen);
+
+                            var leftMeta = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                            var badge = new Border { Background = bBg, BorderBrush = bBd, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Padding = new Thickness(7, 2, 7, 2), Margin = new Thickness(0, 0, 8, 0) };
+                            badge.Child = new TextBlock { Text = badgeText, Foreground = bFg, FontSize = 10.5, FontWeight = FontWeights.Bold };
+                            leftMeta.Children.Add(badge);
+                            if (!string.IsNullOrEmpty(e.RefCode))
+                                leftMeta.Children.Add(new TextBlock { Text = e.RefCode, Foreground = rgb(167, 139, 250), FontFamily = new FontFamily("Consolas"), FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
+                            if (!string.IsNullOrEmpty(e.DateText))
+                                leftMeta.Children.Add(new TextBlock { Text = e.DateText, Foreground = rgb(140, 140, 165), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center });
+                            DockPanel.SetDock(leftMeta, Dock.Left);
+                            topDock.Children.Add(leftMeta);
+
+                            stack.Children.Add(topDock);
+                            stack.Children.Add(new TextBlock { Text = e.Title, Foreground = rgb(240, 240, 248), FontSize = 12.5, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+                            card.Child = stack;
+                            listChangelog.Items.Add(card);
                         }
                     });
                 }
