@@ -6923,12 +6923,20 @@ while ($running) {
                         </Border>
                         <CheckBox x:Name=""ChkCheckForUpdates"" Content=""Beim Start automatisch nach Updates suchen (alle 24h)"" Tag=""i18n:upd_auto_chk"" Style=""{StaticResource DarkCheckBox}""/>
                         <CheckBox x:Name=""ChkUpdateNotifyChat"" Content=""Bei verfügbarem Update Hinweis im Chat posten"" Tag=""i18n:upd_notify_chk"" Style=""{StaticResource DarkCheckBox}"" Margin=""0,4,0,12""/>
-                        <TextBlock Text=""Optionales GitHub PAT (DPAPI-verschlüsselt, für private Repos)"" Style=""{StaticResource FieldLabel}""/>
-                        <PasswordBox x:Name=""PwdGitHubToken"" Style=""{StaticResource DarkPasswordBox}"" Margin=""0,0,0,6""/>
-                        <WrapPanel>
-                            <Button x:Name=""BtnSaveGitHubToken"" Content=""&#128274; GitHub Token speichern"" Tag=""i18n:upd_tok_save"" Style=""{StaticResource DarkButton}"" Margin=""0,0,8,4""/>
-                            <Button x:Name=""BtnOpenGitHubTokenPortal"" Content=""&#127760; GitHub Token-Seite öffnen"" Style=""{StaticResource DarkButton}"" Margin=""0,0,0,4""/>
-                        </WrapPanel>
+                        <Border Height=""1"" Background=""#30303E"" Margin=""0,2,0,12""/>
+                        <TextBlock Text=""&#128273; GITHUB-TOKEN (OPTIONAL, DPAPI-VERSCHLÜSSELT)"" Style=""{StaticResource SectionTitle}"" FontSize=""12"" Margin=""0,0,0,6""/>
+                        <TextBlock x:Name=""TxtTokenStatus"" Text=""Kein lokales Token gespeichert (optional für private Repos)"" Foreground=""#9A9AB0"" FontSize=""11.5"" Margin=""0,0,0,6""/>
+                        <PasswordBox x:Name=""PwdGitHubToken"" Style=""{StaticResource DarkPasswordBox}"" Margin=""0,0,0,8""/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width=""*""/>
+                                <ColumnDefinition Width=""8""/>
+                                <ColumnDefinition Width=""Auto""/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name=""BtnSaveGitHubToken"" Grid.Column=""0"" Content=""&#128274; Token verschlüsselt speichern"" Tag=""i18n:upd_tok_save"" Style=""{StaticResource DarkButton}""/>
+                            <Button x:Name=""BtnDelGitHubToken"" Grid.Column=""2"" Content=""&#128465; Entfernen"" Style=""{StaticResource DangerButton}""/>
+                        </Grid>
+                        <Button x:Name=""BtnOpenGitHubTokenPortal"" Visibility=""Collapsed""/>
                     </StackPanel>
                 </Border>
 
@@ -8002,11 +8010,37 @@ while ($running) {
         // Update Tab buttons
         rbChanStable.Checked += delegate { updateHeaderBadges(); triggerAsyncUpdateCheck(); };
         rbChanDev.Checked += delegate { updateHeaderBadges(); triggerAsyncUpdateCheck(); };
+        var txtTokenStatus = win.FindName("TxtTokenStatus") as TextBlock;
+        var btnDelGitHubToken = win.FindName("BtnDelGitHubToken") as Button;
+        Action refreshTokenStatus = delegate
+        {
+            if (txtTokenStatus == null) return;
+            string tokPath = Path.Combine(GetDataDirectory(), GitHubTokenFileName);
+            bool hasTok = File.Exists(tokPath) && !string.IsNullOrWhiteSpace(ReadSecretFile(GitHubTokenFileName));
+            txtTokenStatus.Text = hasTok ? "🔒 Gespeichert in data\\github_token.txt (Windows DPAPI verschlüsselt)" : "Kein lokales Token gespeichert (optional für private Repos)";
+            txtTokenStatus.Foreground = hasTok ? rgb(74, 222, 128) : rgb(154, 154, 176);
+        };
+        refreshTokenStatus();
         btnSaveGitHubToken.Click += delegate
         {
-            bool saved = SaveSecretFile(GitHubTokenFileName, pwdGitHubToken.Password ?? "");
+            string val = (pwdGitHubToken.Password ?? "").Trim();
+            if (string.IsNullOrEmpty(val)) { txtFooterStatus.Text = "Bitte zuerst ein GitHub-Token eingeben."; return; }
+            bool saved = SaveSecretFile(GitHubTokenFileName, val);
             pwdGitHubToken.Password = "";
-            txtFooterStatus.Text = saved ? "GitHub Token DPAPI-verschlüsselt gespeichert." : "Fehler: DPAPI-Verschlüsselung fehlgeschlagen!";
+            refreshTokenStatus();
+            txtFooterStatus.Text = saved ? "🔒 GitHub Token DPAPI-verschlüsselt gespeichert." : "Fehler: DPAPI-Verschlüsselung fehlgeschlagen!";
+        };
+        if (btnDelGitHubToken != null) btnDelGitHubToken.Click += delegate
+        {
+            try
+            {
+                string tokPath = Path.Combine(GetDataDirectory(), GitHubTokenFileName);
+                if (File.Exists(tokPath)) File.Delete(tokPath);
+            }
+            catch { }
+            pwdGitHubToken.Password = "";
+            refreshTokenStatus();
+            txtFooterStatus.Text = "🗑 Lokales GitHub-Token entfernt.";
         };
         btnCheckNow.Click += delegate { triggerAsyncUpdateCheck(); };
         btnOpenUpdDir.Click += delegate { OpenDirectoryInExplorer(GetUpdatesDirectory()); };
